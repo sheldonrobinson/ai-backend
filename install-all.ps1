@@ -12,17 +12,33 @@ param(
   [switch]$SkipLlama,
   [switch]$SkipBifrost,
   [switch]$SkipGoose,
+  [ValidateSet("local", "network")]
+  [string]$HostMode,
+  [string]$LlamaHost,
+  [string]$LlamaPort,
+  [string]$BifrostHost,
+  [string]$BifrostPort,
   [switch]$Help
 )
 
 if ($Help) {
-  Write-Host "Usage: ./install-all.ps1 [--system] [--skip-llama] [--skip-bifrost] [--skip-goose] [--help]"
+  Write-Host "Usage: ./install-all.ps1 [--system] [--skip-llama] [--skip-bifrost] [--skip-goose] [endpoint options] [--help]"
   Write-Host ""
   Write-Host "  --system        System-wide deployment (default: user deployment)"
   Write-Host "  --skip-llama    Skip llama-server installation"
   Write-Host "  --skip-bifrost  Skip bifrost-http installation"
   Write-Host "  --skip-goose    Skip goose installation"
   Write-Host "  --help          Show this help message"
+  Write-Host ""
+  Write-Host "Endpoint options (forwarded to the child installers):"
+  Write-Host "  -HostMode       local (bind 127.0.0.1, default) or network (bind 0.0.0.0)"
+  Write-Host "                  -> forwarded to llama-server, bifrost-http and goose installers"
+  Write-Host "  -LlamaHost      Host where llama-server runs (default: 127.0.0.1)"
+  Write-Host "  -LlamaPort      Port where llama-server runs (default: 9931)"
+  Write-Host "                  -> forwarded to bifrost-http and goose installers"
+  Write-Host "  -BifrostHost    Host where bifrost-http runs (default: 127.0.0.1)"
+  Write-Host "  -BifrostPort    Port where bifrost-http runs (default: 8080)"
+  Write-Host "                  -> forwarded to the goose installer"
   Write-Host ""
   Write-Host "Installation order: llama-server -> bifrost-http -> goose"
   Write-Host ""
@@ -34,6 +50,14 @@ if ($Help) {
 }
 
 $ErrorActionPreference = "Stop"
+
+# Endpoints for the final summary display (param > default)
+$LlamaHostResolved = if ($PSBoundParameters.ContainsKey("LlamaHost")) { $LlamaHost } else { "127.0.0.1" }
+$LlamaPortResolved = if ($PSBoundParameters.ContainsKey("LlamaPort")) { $LlamaPort } else { "9931" }
+$BifrostHostResolved = if ($PSBoundParameters.ContainsKey("BifrostHost")) { $BifrostHost } else { "127.0.0.1" }
+$BifrostPortResolved = if ($PSBoundParameters.ContainsKey("BifrostPort")) { $BifrostPort } else { "8080" }
+$LlamaEndpoint = "${LlamaHostResolved}:${LlamaPortResolved}"
+$BifrostEndpoint = "${BifrostHostResolved}:${BifrostPortResolved}"
 
 # ---------------------------------------------------------------------------
 # Resolve script directory for sibling scripts
@@ -87,6 +111,7 @@ if ($SkipLlama) {
 
   $LlamaArgs = @()
   if ($System) { $LlamaArgs += "--system" }
+  if ($PSBoundParameters.ContainsKey("HostMode")) { $LlamaArgs += "-HostMode"; $LlamaArgs += $HostMode }
 
   & "$ScriptDir/install-llama-server.ps1" @LlamaArgs
 
@@ -109,6 +134,9 @@ if ($SkipBifrost) {
 
   $BifrostArgs = @()
   if ($System) { $BifrostArgs += "--system" }
+  if ($PSBoundParameters.ContainsKey("HostMode")) { $BifrostArgs += "-HostMode"; $BifrostArgs += $HostMode }
+  if ($PSBoundParameters.ContainsKey("LlamaHost")) { $BifrostArgs += "-LlamaHost"; $BifrostArgs += $LlamaHost }
+  if ($PSBoundParameters.ContainsKey("LlamaPort")) { $BifrostArgs += "-LlamaPort"; $BifrostArgs += $LlamaPort }
 
   & "$ScriptDir/install-bifrost.ps1" @BifrostArgs
 
@@ -131,6 +159,11 @@ if ($SkipGoose) {
 
   $GooseArgs = @()
   if ($System) { $GooseArgs += "--system" }
+  if ($PSBoundParameters.ContainsKey("HostMode")) { $GooseArgs += "-HostMode"; $GooseArgs += $HostMode }
+  if ($PSBoundParameters.ContainsKey("LlamaHost")) { $GooseArgs += "-LlamaHost"; $GooseArgs += $LlamaHost }
+  if ($PSBoundParameters.ContainsKey("LlamaPort")) { $GooseArgs += "-LlamaPort"; $GooseArgs += $LlamaPort }
+  if ($PSBoundParameters.ContainsKey("BifrostHost")) { $GooseArgs += "-BifrostHost"; $GooseArgs += $BifrostHost }
+  if ($PSBoundParameters.ContainsKey("BifrostPort")) { $GooseArgs += "-BifrostPort"; $GooseArgs += $BifrostPort }
 
   & "$ScriptDir/install-goose.ps1" @GooseArgs
 
@@ -152,11 +185,11 @@ Write-Host "  bifrost-http:  port 8080 (AI Gateway)"
 Write-Host "  goose:         port 3284 (ACP server)"
 Write-Host ""
 Write-Host "Providers registered in goose:"
-Write-Host "  - bifrost (AI Gateway): http://127.0.0.1:8080/v1"
-Write-Host "  - llama-server: http://127.0.0.1:9931/v1"
+Write-Host "  - bifrost (AI Gateway): http://$BifrostEndpoint/v1"
+Write-Host "  - llama-server: http://$LlamaEndpoint/v1"
 Write-Host ""
 Write-Host "MCP servers in goose:"
-Write-Host "  - bifrost-mcp: http://127.0.0.1:8080/mcp (Gateway mode)"
+Write-Host "  - bifrost-mcp: http://$BifrostEndpoint/mcp (Gateway mode)"
 Write-Host ""
 $SystemFlag = if ($System) { " --system" } else { "" }
 Write-Host "To uninstall (reverse order):"
@@ -173,6 +206,6 @@ Write-Host "  Get-Service -Name bifrost-http -ErrorAction SilentlyContinue"
 Write-Host "  Get-Service -Name goose -ErrorAction SilentlyContinue"
 Write-Host ""
 Write-Host "Test endpoints:"
-Write-Host "  Invoke-WebRequest http://127.0.0.1:9931/v1/models"
-Write-Host "  Invoke-WebRequest http://127.0.0.1:8080/api/config"
+Write-Host "  Invoke-WebRequest http://$LlamaEndpoint/v1/models"
+Write-Host "  Invoke-WebRequest http://$BifrostEndpoint/api/config"
 Write-Host "  Invoke-WebRequest http://127.0.0.1:3284/"

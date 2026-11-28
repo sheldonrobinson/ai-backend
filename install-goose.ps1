@@ -15,6 +15,8 @@ param(
   [string]$BifrostPort,
   [string]$LlamaHost,
   [string]$LlamaPort,
+  [ValidateSet("local", "network")]
+  [string]$HostMode = "local",
   [switch]$Help
 )
 
@@ -24,6 +26,7 @@ if ($Help) {
   Write-Host "  --system         System-wide deployment (default: user deployment)"
   Write-Host "  --goose-binary   Path to existing goose binary (skip download)"
   Write-Host "  --goose-args     Extra arguments to pass to goose serve"
+  Write-Host "  -HostMode        local (bind 127.0.0.1, default) or network (bind 0.0.0.0)"
   Write-Host "  --help           Show this help message"
   Write-Host ""
   Write-Host "Endpoint options (default 127.0.0.1; env vars BIFROST_HOST/BIFROST_PORT/LLAMA_HOST/LLAMA_PORT):"
@@ -55,6 +58,9 @@ if (-not $LlamaHost) { $LlamaHost = if ($env:LLAMA_HOST) { $env:LLAMA_HOST } els
 if (-not $LlamaPort) { $LlamaPort = if ($env:LLAMA_PORT) { $env:LLAMA_PORT } else { "9931" } }
 Write-Host "bifrost endpoint: ${BifrostHost}:$BifrostPort"
 Write-Host "llama-server endpoint: ${LlamaHost}:$LlamaPort"
+# Resolve goose bind host from host mode
+$GooseBindHost = if ($HostMode -eq "network") { "0.0.0.0" } else { "127.0.0.1" }
+Write-Host "Goose bind host: $GooseBindHost ($HostMode)"
 $RestartMode = "always"
 $RestartSeconds = 10s
 
@@ -237,8 +243,12 @@ foreach ($dir in @($WorkingDir, $ConfigDir, (Split-Path -Parent $LogPath))) {
 $BifrostBaseUrl = "http://${BifrostHost}:$BifrostPort"
 $LlamaBaseUrl = "http://${LlamaHost}:$LlamaPort"
 
-# Read BIFROST_SETUP_TOKEN from bifrost env file if available
+# Read BIFROST_SETUP_TOKEN and BIFROST_VK from bifrost env file if available
+# (the VK is persisted there by install-bifrost.ps1 at creation time; reading
+# it avoids the API because the setup-token header stops working once an
+# admin account exists)
 $BifrostSetupToken = ""
+$BifrostVkFromFile = ""
 $BifrostEnvFile = Join-Path $env:APPDATA "bifrost\service.env"
 if (-not (Test-Path $BifrostEnvFile)) {
   $BifrostEnvFile = "C:\ProgramData\bifrost\service.env"
@@ -249,14 +259,22 @@ if (Test-Path $BifrostEnvFile) {
   if ($Match.Success) {
     $BifrostSetupToken = $Match.Groups[1].Value.Trim()
   }
+  $VkMatch = [regex]::Match($EnvContent, '(?m)^BIFROST_VK=(.*)$')
+  if ($VkMatch.Success) {
+    $BifrostVkFromFile = $VkMatch.Groups[1].Value.Trim()
+  }
 }
 
-# Discover BIFROST_VK from bifrost-http governance API
-$BifrostVk = ""
+# Use the VK persisted in bifrost's service.env when available; otherwise
+# fall back to the governance API (works only before an admin account exists)
+$BifrostVk = $BifrostVkFromFile
+if ($BifrostVk) {
+  Write-Host "BIFROST_VK loaded from $BifrostEnvFile"
+} else {
 Write-Host "Discovering bifrost virtual key from $BifrostBaseUrl..."
 
 try {
-  $VkResponse = Invoke-WebRequest -Uri "$BifrostBaseUrl/api/v1/governance/virtual-keys" `
+  $VkResponse = Invoke-WebRequest -Uri "$BifrostBaseUrl/api/governance/virtual-keys" `
     -Headers @{ "X-Bifrost-Setup-Token" = $BifrostSetupToken } `
     -UseBasicParsing -ErrorAction Stop
   $VkData = $VkResponse.Content | ConvertFrom-Json -AsHashtable -ErrorAction SilentlyContinue
@@ -283,6 +301,7 @@ if (-not $BifrostVk) {
   Write-Host "  Warning: Could not discover BIFROST_VK from bifrost-http API" -ForegroundColor Yellow
   Write-Host "  Ensure bifrost-http is running and setup is complete"
   $BifrostVk = "CHANGE_ME"
+}
 }
 
 Write-Host "BIFROST_VK: $BifrostVk"
@@ -321,7 +340,7 @@ if (Test-Path $EnvFile) {
 # Sourced by the Windows service wrapper
 
 GOOSE_PORT=$GoosePort
-GOOSE_HOST=127.0.0.1
+GOOSE_HOST=$GooseBindHost
 GOOSE_PATH_ROOT=$WorkingDir
 GOOSE_WORKING_DIR=$WorkingDir
 GOOSE_CONFIG_DIR=$ConfigDir
@@ -337,8 +356,18 @@ LOG_LEVEL=info
 
 # If endpoint options were explicitly passed, apply them to an
 # already-provisioned goose.env as well (fresh installs above embed them)
-if ((($PSBoundParameters.ContainsKey("BifrostHost")) -or ($PSBoundParameters.ContainsKey("BifrostPort")) -or ($PSBoundParameters.ContainsKey("LlamaHost")) -or ($PSBoundParameters.ContainsKey("LlamaPort"))) -and (Test-Path $EnvFile)) {
-  $EnvContent = Get-Content $EnvFile -Raw
+if ((($PSBoundParameters.ContainsKey("HostMode")) -or ($PSBoundParameters.ContainsKey("BifrostHost")) -or ($PSBoundParameters.ContainsKey("BifrostPort")) -or ($PSBoundParameters.ContainsKey("LlamaHost")) -or ($PSBoundParameters.ContainsKey("LlamaPort"))) -and (Test-Path $EnvFile)) {
+$EnvContent = Get-Content $EnvFile -Raw
+  if ($PSBoundParameters.ContainsKey("HostMode")) {
+    $EnvContent = $EnvContent -replace '(?m)^GOOSE_HOST=.*$', "GOOSE_HOST=$GooseBindHost"
+    Write-Host "  Updated GOOSE_HOST=$GooseBindHost in $EnvFile"
+    if (Test-Path $ConfigFile) {
+      $ConfigContent = Get-Content $ConfigFile -Raw
+      $ConfigContent = $ConfigContent -replace '(?m)^GOOSE_HOST:.*$', "GOOSE_HOST: $GooseBindHost"
+      Set-Content -Path $ConfigFile -Value $ConfigContent -Encoding utf8 -NoNewline
+      Write-Host "  Updated GOOSE_HOST: $GooseBindHost in $ConfigFile"
+    }
+  }
   if ($PSBoundParameters.ContainsKey("BifrostHost")) {
     $EnvContent = $EnvContent -replace '(?m)^BIFROST_HOST=.*$', "BIFROST_HOST=$BifrostHost"
     Write-Host "  Updated BIFROST_HOST=$BifrostHost in $EnvFile"
@@ -372,7 +401,7 @@ if (Test-Path $ConfigFile) {
 
 GOOSE_TELEMETRY_ENABLED: false
 GOOSE_PORT: $GoosePort
-GOOSE_HOST: 127.0.0.1
+GOOSE_HOST: $GooseBindHost
 
 # Provider: bifrost (AI Gateway)
 providers:
@@ -447,7 +476,7 @@ if ($NssmPath) {
   
   # Create service
   $GooseArgsStr = if ($GooseArgs) { " $GooseArgs" } else { "" }
-  & $NssmPath install $ServerName $BinaryPath "serve --dangerously-unauthenticated --host 127.0.0.1 --port $GoosePort$GooseArgsStr"
+  & $NssmPath install $ServerName $BinaryPath "serve --dangerously-unauthenticated --host $GooseBindHost --port $GoosePort$GooseArgsStr"
   & $NssmPath set $ServerName DisplayName "goose ACP Server"
   & $NssmPath set $ServerName Description "Goose AI Agent ACP server"
   & $NssmPath set $ServerName Start SERVICE_AUTO_START
@@ -459,7 +488,7 @@ if ($NssmPath) {
   & $NssmPath set $ServerName RotateOnline 1
   
   # Set environment variables
-  $EnvExtra = "GOOSE_PORT=$GoosePort;GOOSE_HOST=127.0.0.1;GOOSE_PATH_ROOT=$WorkingDir;BIFROST_HOST=$BifrostHost;BIFROST_PORT=$BifrostPort;BIFROST_VK=$BifrostVk;LLAMA_ARG_HOST=$LlamaHost;LLAMA_ARG_PORT=$LlamaPort;LOG_LEVEL=info"
+  $EnvExtra = "GOOSE_PORT=$GoosePort;GOOSE_HOST=$GooseBindHost;GOOSE_PATH_ROOT=$WorkingDir;BIFROST_HOST=$BifrostHost;BIFROST_PORT=$BifrostPort;BIFROST_VK=$BifrostVk;LLAMA_ARG_HOST=$LlamaHost;LLAMA_ARG_PORT=$LlamaPort;LOG_LEVEL=info"
   & $NssmPath set $ServerName EnvExtra $EnvExtra
   
   # Start the service
@@ -472,7 +501,7 @@ if ($NssmPath) {
 } else {
   Write-Host "  NSSM not available. Service not created automatically." -ForegroundColor Yellow
   Write-Host "  To create the service manually, install NSSM (winget install nssm) and run:"
-  Write-Host "    nssm install $ServerName `"$BinaryPath`" serve --dangerously-unauthenticated --host 127.0.0.1 --port $GoosePort"
+  Write-Host "    nssm install $ServerName `"$BinaryPath`" serve --dangerously-unauthenticated --host $GooseBindHost --port $GoosePort"
   Write-Host "    nssm start $ServerName"
 }
 
@@ -524,7 +553,7 @@ Write-Host "MCP servers configured:"
 Write-Host "  - bifrost-mcp: http://${BifrostHost}:$BifrostPort/mcp (Gateway mode)"
 Write-Host ""
 Write-Host "To start manually:"
-Write-Host "  & `"$BinaryPath`" serve --dangerously-unauthenticated --host 127.0.0.1 --port $GoosePort"
+Write-Host "  & `"$BinaryPath`" serve --dangerously-unauthenticated --host $GooseBindHost --port $GoosePort"
 Write-Host ""
 Write-Host "Service status:"
 Write-Host "  Get-Service -Name $ServerName -ErrorAction SilentlyContinue"

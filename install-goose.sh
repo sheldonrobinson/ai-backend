@@ -27,6 +27,10 @@ BifrostPortSet=false
 LlamaHostSet=false
 LlamaPortSet=false
 
+# Bind host for the goose ACP server: local binds 127.0.0.1, network binds 0.0.0.0
+HostMode="local"
+HostModeSet=false
+
 # Service restart settings
 RestartMode="always"
 RestartSeconds="10s"
@@ -40,6 +44,7 @@ usage() {
   echo "  --system         System-wide deployment (default: user deployment)"
   echo "  --goose-binary   Path to existing goose binary (skip download)"
   echo "  --goose-args     Extra arguments to pass to goose serve"
+  echo "  --host-mode      local (bind 127.0.0.1, default) or network (bind 0.0.0.0)"
   echo "  --help           Show this help message"
   echo ""
   echo "Endpoint options (default 127.0.0.1; env vars BIFROST_HOST/BIFROST_PORT/LLAMA_HOST/LLAMA_PORT):"
@@ -66,6 +71,13 @@ while [[ $# -gt 0 ]]; do
       ;;
     --goose-args)
       GooseArgs="$2"
+      shift 2
+      ;;
+    --host-mode)
+      case "$2" in
+        local|network) HostMode="$2"; HostModeSet=true ;;
+        *) echo "Error: --host-mode must be 'local' or 'network'" >&2; exit 1 ;;
+      esac
       shift 2
       ;;
     --bifrost-host)
@@ -113,6 +125,14 @@ else
 fi
 
 echo "Goose installation mode: $( [ "${SYSTEM_DEPLOYMENT}" = true ] && echo system || echo user )"
+
+# Resolve goose bind host from host mode
+if [ "${HostMode}" = "network" ]; then
+  GooseBindHost="0.0.0.0"
+else
+  GooseBindHost="127.0.0.1"
+fi
+echo "Goose bind host: ${GooseBindHost} (${HostMode})"
 echo "Config file: ${ConfigFile}"
 echo "Working dir: ${WorkingDir}"
 
@@ -252,26 +272,35 @@ mkdir -p "$(dirname "${LogPath}")"
 # Discover bifrost virtual key and llama-server model dynamically
 # ---------------------------------------------------------------------------
 
-# Load BIFROST_SETUP_TOKEN from the bifrost service env file if not in
-# the environment (mirrors install-goose.ps1 behavior)
-if [ -z "${BIFROST_SETUP_TOKEN:-}" ]; then
+# Load BIFROST_SETUP_TOKEN and BIFROST_VK from the bifrost service env file
+# (the VK is persisted there by install-bifrost.sh at creation time; reading
+# it avoids the API because the setup-token header stops working once an
+# admin account exists)
+if [ -z "${BIFROST_SETUP_TOKEN:-}" ] || [ -z "${BIFROST_VK:-}" ]; then
   for BifrostEnvCandidate in /var/lib/bifrost/service.env "${HOME}/.config/bifrost/service.env"; do
     if [ -f "${BifrostEnvCandidate}" ]; then
-      BIFROST_SETUP_TOKEN="$(grep -E '^BIFROST_SETUP_TOKEN=' "${BifrostEnvCandidate}" | tail -n1 | cut -d= -f2- || true)"
-      if [ -n "${BIFROST_SETUP_TOKEN}" ]; then
-        echo "Loaded BIFROST_SETUP_TOKEN from ${BifrostEnvCandidate}"
+      if [ -z "${BIFROST_SETUP_TOKEN:-}" ]; then
+        BIFROST_SETUP_TOKEN="$(grep -E '^BIFROST_SETUP_TOKEN=' "${BifrostEnvCandidate}" | tail -n1 | cut -d= -f2- || true)"
+      fi
+      if [ -z "${BIFROST_VK:-}" ]; then
+        BIFROST_VK="$(grep -E '^BIFROST_VK=' "${BifrostEnvCandidate}" | tail -n1 | cut -d= -f2- || true)"
+      fi
+      if [ -n "${BIFROST_SETUP_TOKEN}" ] || [ -n "${BIFROST_VK}" ]; then
+        echo "Loaded bifrost credentials from ${BifrostEnvCandidate}"
         break
       fi
     fi
   done
 fi
 
-# Discover BIFROST_VK from bifrost-http governance API
+# Discover BIFROST_VK from the bifrost-http governance API (fallback for
+# installs where the VK was not persisted to service.env)
+if [ -z "${BIFROST_VK:-}" ]; then
 BIFROST_VK=""
 BifrostBaseUrl="http://${BifrostHost}:${BifrostPort}"
 if command -v curl >/dev/null 2>&1; then
   echo "Discovering bifrost virtual key from ${BifrostBaseUrl}..."
-  VKResponse=$(curl -s "${BifrostBaseUrl}/api/v1/governance/virtual-keys" \
+  VKResponse=$(curl -s "${BifrostBaseUrl}/api/governance/virtual-keys" \
     -H "X-Bifrost-Setup-Token: ${BIFROST_SETUP_TOKEN:-}" 2>/dev/null) || true
 
   if [ -n "${VKResponse}" ]; then
@@ -294,6 +323,7 @@ if [ -z "${BIFROST_VK}" ]; then
   echo "Warning: Could not discover BIFROST_VK from bifrost-http API"
   echo "  Ensure bifrost-http is running and setup is complete"
   BIFROST_VK="CHANGE_ME"
+fi
 fi
 
 echo "BIFROST_VK: ${BIFROST_VK}"
@@ -341,7 +371,7 @@ else
 # Sourced by the systemd service ExecStart
 
 GOOSE_PORT=${GoosePort}
-GOOSE_HOST=127.0.0.1
+GOOSE_HOST=${GooseBindHost}
 GOOSE_WORKING_DIR=${WorkingDir}
 GOOSE_LOG_PATH=${LogPath}
 BIFROST_HOST=${BifrostHost}
@@ -358,6 +388,14 @@ chmod 600 "${EnvFile}"
 # If bifrost/llama endpoint options were explicitly passed, apply them to an
 # already-provisioned goose.env as well (fresh installs above embed them)
 if [ -f "${EnvFile}" ]; then
+  if [ "${HostModeSet}" = true ]; then
+    sed -i "s|^GOOSE_HOST=.*|GOOSE_HOST=${GooseBindHost}|" "${EnvFile}"
+    echo "  Updated GOOSE_HOST=${GooseBindHost} in ${EnvFile}"
+    if [ -f "${ConfigFile}" ]; then
+      sed -i "s|^GOOSE_HOST:.*|GOOSE_HOST: ${GooseBindHost}|" "${ConfigFile}"
+      echo "  Updated GOOSE_HOST: ${GooseBindHost} in ${ConfigFile}"
+    fi
+  fi
   if [ "${BifrostHostSet}" = true ]; then
     sed -i "s|^BIFROST_HOST=.*|BIFROST_HOST=${BifrostHost}|" "${EnvFile}"
     echo "  Updated BIFROST_HOST=${BifrostHost} in ${EnvFile}"
@@ -391,7 +429,7 @@ else
 
 GOOSE_TELEMETRY_ENABLED: false
 GOOSE_PORT: ${GoosePort}
-GOOSE_HOST: 127.0.0.1
+GOOSE_HOST: ${GooseBindHost}
 
 # Provider: bifrost (AI Gateway)
 providers:
@@ -648,7 +686,7 @@ echo "MCP servers configured:"
 echo "  - bifrost-mcp: http://${BifrostHost}:${BifrostPort}/mcp (Gateway mode)"
 echo ""
 echo "To start manually:"
-echo "  ${BinaryPath} serve --dangerously-unauthenticated --host 127.0.0.1 --port ${GoosePort}"
+echo "  ${BinaryPath} serve --dangerously-unauthenticated --host ${GooseBindHost} --port ${GoosePort}"
 echo ""
 if command -v systemctl >/dev/null 2>&1; then
   echo "Service status:"

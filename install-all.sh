@@ -11,17 +11,39 @@ SkipLlama=false
 SkipBifrost=false
 SkipGoose=false
 
+# Per-installer argument lists (populated from --system and endpoint options)
+LlamaArgs=()
+BifrostArgs=()
+GooseArgs=()
+
+# Endpoints for the final summary display
+LlamaEndpoint="127.0.0.1:9931"
+BifrostEndpoint="127.0.0.1:8080"
+
 # ---------------------------------------------------------------------------
 # Parse command line arguments
 # ---------------------------------------------------------------------------
 usage() {
-  echo "Usage: $0 [--system] [--skip-llama] [--skip-bifrost] [--skip-goose] [--help]"
+  echo "Usage: $0 [--system] [--skip-llama] [--skip-bifrost] [--skip-goose] [endpoint options] [--help]"
   echo ""
   echo "  --system        System-wide deployment (default: user deployment)"
   echo "  --skip-llama    Skip llama-server installation"
   echo "  --skip-bifrost  Skip bifrost-http installation"
   echo "  --skip-goose    Skip goose installation"
   echo "  --help          Show this help message"
+  echo ""
+  echo "Endpoint options (forwarded to the child installers):"
+  echo "  --host-mode     local (bind 127.0.0.1, default) or network (bind 0.0.0.0)"
+  echo "                  -> forwarded to llama-server, bifrost-http and goose installers"
+  echo "  --llama-host    Host where llama-server runs (default: 127.0.0.1)"
+  echo "  --llama-port    Port where llama-server runs (default: 9931)"
+  echo "                  -> forwarded to bifrost-http and goose installers"
+  echo "  --bifrost-host  Host where bifrost-http runs (default: 127.0.0.1)"
+  echo "  --bifrost-port  Port where bifrost-http runs (default: 8080)"
+  echo "                  -> forwarded to the goose installer"
+  echo ""
+  echo "When piping from curl, pass options after '--':"
+  echo "  curl -sL <url> | bash -s -- --host-mode network"
   echo ""
   echo "Installation order: llama-server → bifrost-http → goose"
   echo ""
@@ -48,6 +70,49 @@ while [[ $# -gt 0 ]]; do
     --skip-goose)
       SkipGoose=true
       shift
+      ;;
+    --host-mode|--llama-host|--llama-port|--bifrost-host|--bifrost-port)
+      Opt="$1"
+      Val="${2:-}"
+      if [ -z "${Val}" ]; then
+        echo "Error: ${Opt} requires a value" >&2
+        usage
+        exit 1
+      fi
+      case "${Opt}" in
+        --host-mode)
+          case "${Val}" in
+            local|network)
+              LlamaArgs+=("--host-mode" "${Val}")
+              BifrostArgs+=("--host-mode" "${Val}")
+              GooseArgs+=("--host-mode" "${Val}")
+              ;;
+            *)
+              echo "Error: --host-mode must be 'local' or 'network'" >&2
+              exit 1
+              ;;
+          esac
+          ;;
+        --llama-host)
+          LlamaEndpoint="${Val}:${LlamaEndpoint##*:}"
+          BifrostArgs+=("--llama-host" "${Val}")
+          GooseArgs+=("--llama-host" "${Val}")
+          ;;
+        --llama-port)
+          LlamaEndpoint="${LlamaEndpoint%%:*}:${Val}"
+          BifrostArgs+=("--llama-port" "${Val}")
+          GooseArgs+=("--llama-port" "${Val}")
+          ;;
+        --bifrost-host)
+          BifrostEndpoint="${Val}:${BifrostEndpoint##*:}"
+          GooseArgs+=("--bifrost-host" "${Val}")
+          ;;
+        --bifrost-port)
+          BifrostEndpoint="${BifrostEndpoint%%:*}:${Val}"
+          GooseArgs+=("--bifrost-port" "${Val}")
+          ;;
+      esac
+      shift 2
       ;;
     --help|-h)
       usage
@@ -98,6 +163,13 @@ fi
 echo "Script dir: ${SCRIPT_DIR}"
 echo ""
 
+# Append the system flag to every installer's argument list
+if [ "${SystemDeployment}" = true ]; then
+  LlamaArgs+=("--system")
+  BifrostArgs+=("--system")
+  GooseArgs+=("--system")
+fi
+
 # ---------------------------------------------------------------------------
 # Step 1: Install llama-server
 # ---------------------------------------------------------------------------
@@ -111,12 +183,7 @@ else
   echo "============================================="
   echo ""
 
-  LlamaArgs=""
-  if [ "${SystemDeployment}" = true ]; then
-    LlamaArgs="--system"
-  fi
-
-  bash "${SCRIPT_DIR}/install-llama-server.sh" ${LlamaArgs}
+  bash "${SCRIPT_DIR}/install-llama-server.sh" ${LlamaArgs[@]+"${LlamaArgs[@]}"}
 
   echo ""
   echo "=== Step 1 Complete: llama-server installed ==="
@@ -135,12 +202,7 @@ else
   echo "============================================="
   echo ""
 
-  BifrostArgs=""
-  if [ "${SystemDeployment}" = true ]; then
-    BifrostArgs="--system"
-  fi
-
-  bash "${SCRIPT_DIR}/install-bifrost.sh" ${BifrostArgs}
+  bash "${SCRIPT_DIR}/install-bifrost.sh" ${BifrostArgs[@]+"${BifrostArgs[@]}"}
 
   echo ""
   echo "=== Step 2 Complete: bifrost-http installed ==="
@@ -159,12 +221,7 @@ else
   echo "============================================="
   echo ""
 
-  GooseArgs=""
-  if [ "${SystemDeployment}" = true ]; then
-    GooseArgs="--system"
-  fi
-
-  bash "${SCRIPT_DIR}/install-goose.sh" ${GooseArgs}
+  bash "${SCRIPT_DIR}/install-goose.sh" ${GooseArgs[@]+"${GooseArgs[@]}"}
 
   echo ""
   echo "=== Step 3 Complete: goose installed ==="
@@ -179,16 +236,16 @@ echo "  All-in-One Installation Complete"
 echo "============================================="
 echo ""
 echo "Stack:"
-echo "  llama-server: port 9931 (local inference)"
-echo "  bifrost-http:  port 8080 (AI Gateway)"
+echo "  llama-server: ${LlamaEndpoint} (local inference)"
+echo "  bifrost-http:  ${BifrostEndpoint} (AI Gateway)"
 echo "  goose:         port 3284 (ACP server)"
 echo ""
 echo "Providers registered in goose:"
-echo "  - bifrost (AI Gateway): http://127.0.0.1:8080/v1"
-echo "  - llama-server: http://127.0.0.1:9931/v1"
+echo "  - bifrost (AI Gateway): http://${BifrostEndpoint}/v1"
+echo "  - llama-server: http://${LlamaEndpoint}/v1"
 echo ""
 echo "MCP servers in goose:"
-echo "  - bifrost-mcp: http://127.0.0.1:8080/mcp (Gateway mode)"
+echo "  - bifrost-mcp: http://${BifrostEndpoint}/mcp (Gateway mode)"
 echo ""
 echo "To uninstall (reverse order):"
 echo "  ./uninstall-goose.sh${SystemDeployment:+ --system}"

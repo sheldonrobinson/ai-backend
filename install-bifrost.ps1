@@ -409,247 +409,104 @@ function Test-BifrostApiExists {
 }
 
 #==============================================================================
-# Complete setup via PUT /api/config (idempotent)
+# Register llama-server provider + virtual key
+# Done BEFORE creating the admin account: while dashboard auth is inactive,
+# the X-Bifrost-Setup-Token header authorizes management API calls. Once the
+# admin exists, that header stops working (a login session is required).
+# Endpoints/payloads verified against bifrost v2.6.0 (maximhq/bifrost).
 #==============================================================================
-Write-Host "Completing bifrost setup via PUT /api/config..."
+Write-Host "Registering llama-server as a provider in bifrost-http via API..."
+
+# 1. Register llama-server as a keyless custom OpenAI-compatible provider
+$ProviderPayload = @{
+    "provider" = "llama-server"
+    "network_config" = @{
+        "base_url" = "http://${LlamaHost}:$LlamaPort/v1"
+        "allow_private_network" = $true
+    }
+    "custom_provider_config" = @{
+        "base_provider_type" = "openai"
+        "is_key_less" = $true
+    }
+} | ConvertTo-Json -Depth 10
+$ProviderResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/providers" -Payload $ProviderPayload
+if ($ProviderResult.StatusCode -in @(200, 201, 204)) {
+  Write-Host "  Provider 'llama-server' registered." -ForegroundColor Green
+} else {
+  Write-Host "  Provider registration returned HTTP $($ProviderResult.StatusCode) (may already exist)" -ForegroundColor Yellow
+  Write-Host "  Response: $($ProviderResult.Raw)"
+}
+
+# 2. Ask the provider to publish its model list into the catalog
+try {
+  Invoke-BifrostApi -Method "POST" -Endpoint "/api/providers/llama-server/refresh-models" -Payload "{}" | Out-Null
+  Write-Host "  Model catalog refresh requested."
+} catch { }
+
+# 3. Create a virtual key (the server generates the value)
+$VkPayload = @{
+    "name" = "llama-server-vk"
+    "is_active" = $true
+    "allow_all_providers" = $true
+} | ConvertTo-Json -Depth 10
+$VkResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/governance/virtual-keys" -Payload $VkPayload
+$VkValue = ""
+if ($VkResult.StatusCode -in @(200, 201, 204)) {
+  Write-Host "  Virtual key created." -ForegroundColor Green
+  try {
+    $VkJson = $VkResult.Raw | ConvertFrom-Json -ErrorAction Stop
+    if ($VkJson.value) { $VkValue = $VkJson.value }
+    elseif ($VkJson.virtual_key -and $VkJson.virtual_key.value) { $VkValue = $VkJson.virtual_key.value }
+  } catch { }
+} else {
+  Write-Host "  Virtual key creation returned HTTP $($VkResult.StatusCode)" -ForegroundColor Yellow
+  Write-Host "  Response: $($VkResult.Raw)"
+}
+if ($VkValue) {
+  Write-Host "  Virtual key: $VkValue"
+  if (Test-Path $EnvFile) {
+    $EnvContent = Get-Content $EnvFile -Raw
+    if ($EnvContent -match '(?m)^BIFROST_VK=.*$') {
+      $EnvContent = $EnvContent -replace '(?m)^BIFROST_VK=.*$', "BIFROST_VK=$VkValue"
+    } else {
+      $EnvContent = $EnvContent.TrimEnd("`r", "`n") + "`r`nBIFROST_VK=$VkValue`r`n"
+    }
+    Set-Content -Path $EnvFile -Value $EnvContent -Encoding utf8 -NoNewline
+    Write-Host "  BIFROST_VK written to $EnvFile" -ForegroundColor Green
+  }
+} else {
+  Write-Host "  Warning: could not obtain virtual key value" -ForegroundColor Yellow
+}
+
+#==============================================================================
+# Complete setup via PUT /api/config (creates the admin account; done LAST -
+# once the admin exists, dashboard auth activates and the setup-token header
+# no longer authorizes management calls)
+#==============================================================================
+Write-Host "Creating admin account via PUT /api/config..."
 
 $AdminUsername = "bifrost"
 $AdminPassword = $DefaultAdminPassword
 
 $ConfigPayload = @{
-    "$schema" = "https://www.getbifrost.ai/schema"
-    "setup_token" = $BifrostSetupToken
-    "client" = @{
+    "client_config" = @{
         "enforce_auth_on_inference" = $true
         "log_retention_days" = 365
     }
-    "governance" = @{
-        "auth_config" = @{
-            "setup_token" = $BifrostSetupToken
-            "admin_username" = $AdminUsername
-            "admin_password" = $AdminPassword
-            "is_enabled" = $true
-        }
+    "auth_config" = @{
+        "setup_token" = $BifrostSetupToken
+        "admin_username" = $AdminUsername
+        "admin_password" = $AdminPassword
+        "is_enabled" = $true
     }
 } | ConvertTo-Json -Depth 10
 
-# Check if setup is already complete (idempotency guard)
-$ConfigExists = Test-BifrostApiExists -Endpoint "/api/config"
-if ($ConfigExists) {
-  Write-Host "  bifrost-http already configured (GET /api/config returned 200), skipping setup." -ForegroundColor Yellow
+$SetupResult = Invoke-BifrostApi -Method "PUT" -Endpoint "/api/config" -Payload $ConfigPayload
+if ($SetupResult.StatusCode -in @(200, 201, 204)) {
+  Write-Host "  Bifrost setup completed successfully (admin account created)!" -ForegroundColor Green
 } else {
-  $SetupResult = Invoke-BifrostApi -Method "PUT" -Endpoint "/api/config" -Payload $ConfigPayload
-  if ($SetupResult.StatusCode -in @(200, 201, 204)) {
-    Write-Host "  Bifrost setup completed successfully!" -ForegroundColor Green
-  } else {
-    Write-Host "  Warning: Setup call returned HTTP $($SetupResult.StatusCode). You may need to complete setup manually." -ForegroundColor Yellow
-    Write-Host "  Response: $($SetupResult.Raw)"
-  }
-}
-
-#==============================================================================
-# Register llama-server as a provider (idempotent)
-#==============================================================================
-Write-Host "Registering llama-server as a provider in bifrost-http via API..."
-
-# Generate virtual key value
-$VkValue = "sk-vk-llama-server-$([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(16) | ForEach-Object { $_.ToString('x2') } -join '')"
-
-# 1. Register llama-server provider (idempotent: GET before POST)
-$ProviderEndpoint = "/api/v1/providers/llama-server"
-$ProviderExists = Test-BifrostApiExists -Endpoint $ProviderEndpoint
-
-if ($ProviderExists) {
-  Write-Host "  Provider 'llama-server' already exists, skipping." -ForegroundColor Yellow
-} else {
-  $ProviderPayload = @{
-    "name" = "llama-server"
-    "type" = "openai"
-    "base_url" = "http://${LlamaHost}:$LlamaPort/v1"
-    "api_key" = ""
-    "status" = "active"
-    "description" = "Llama.cpp server registered via install script"
-  } | ConvertTo-Json -Depth 10
-  
-  $ProviderResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/v1/providers" -Payload $ProviderPayload
-  if ($ProviderResult.StatusCode -in @(200, 201, 204)) {
-    Write-Host "  Provider 'llama-server' registered successfully." -ForegroundColor Green
-  } else {
-    Write-Host "  Warning: Provider registration returned HTTP $($ProviderResult.StatusCode)" -ForegroundColor Yellow
-  }
-}
-
-# 2. Register API key for the provider (idempotent)
-$KeyEndpoint = "/api/v1/keys/llama-server-key"
-$KeyExists = Test-BifrostApiExists -Endpoint $KeyEndpoint
-
-if ($KeyExists) {
-  Write-Host "  API key 'llama-server-key' already exists, skipping." -ForegroundColor Yellow
-} else {
-  $KeyPayload = @{
-    "provider" = "llama-server"
-    "key_id" = "llama-server-key"
-    "name" = "llama-server-key"
-    "value" = "sk-llama-server"
-    "enabled" = $true
-  } | ConvertTo-Json -Depth 10
-  
-  $KeyResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/v1/keys" -Payload $KeyPayload
-  if ($KeyResult.StatusCode -in @(200, 201, 204)) {
-    Write-Host "  API key 'llama-server-key' registered successfully." -ForegroundColor Green
-  } else {
-    Write-Host "  Warning: Key registration returned HTTP $($KeyResult.StatusCode)" -ForegroundColor Yellow
-  }
-}
-
-# 3. Discover and register models from llama-server (idempotent)
-Write-Host "Discovering llama-server models..."
-$LlamaModels = @{}
-try {
-  $ModelsResponse = Invoke-WebRequest -Uri "http://${LlamaHost}:$LlamaPort/v1/models" -UseBasicParsing -ErrorAction Stop
-  $LlamaModels = $ModelsResponse.Content | ConvertFrom-Json -AsHashtable -ErrorAction SilentlyContinue
-} catch {
-  Write-Host "  Warning: Could not discover models from llama-server (not running yet?)" -ForegroundColor Yellow
-}
-
-$ModelNames = @()
-if ($LlamaModels -and $LlamaModels.PSObject.Properties.Name -contains "data") {
-  foreach ($m in $LlamaModels.data) {
-    $ModelNames += $m.id
-  }
-}
-
-if ($ModelNames.Count -gt 0) {
-  Write-Host "  Discovered $($ModelNames.Count) model(s):"
-  foreach ($ModelName in $ModelNames) {
-    Write-Host "    - $ModelName"
-    
-    # Check if model already exists (idempotent)
-    $ModelEndpoint = "/api/v1/models/$ModelName"
-    $ModelExists = Test-BifrostApiExists -Endpoint $ModelEndpoint
-    
-    if ($ModelExists) {
-      Write-Host "      Model '$ModelName' already exists, skipping." -ForegroundColor Yellow
-    } else {
-      $ModelPayload = @{
-        "provider" = "llama-server"
-        "model" = $ModelName
-        "name" = $ModelName
-      } | ConvertTo-Json -Depth 10
-      
-      $ModelResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/v1/models" -Payload $ModelPayload
-      if ($ModelResult.StatusCode -in @(200, 201, 204)) {
-        Write-Host "      Model '$ModelName' registered." -ForegroundColor Green
-      } else {
-        Write-Host "      Warning: Failed to register model '$ModelName' (HTTP $($ModelResult.StatusCode))" -ForegroundColor Yellow
-      }
-    }
-  }
-} else {
-  Write-Host "  Warning: No models discovered from llama-server, skipping model registration" -ForegroundColor Yellow
-}
-
-# 4. Create routing rule (idempotent)
-Write-Host "Creating routing rule..."
-$RouteEndpoint = "/api/v1/routing-rules/route-llama-server"
-$RouteExists = Test-BifrostApiExists -Endpoint $RouteEndpoint
-
-if ($RouteExists) {
-  Write-Host "  Routing rule 'route-llama-server' already exists, skipping." -ForegroundColor Yellow
-} else {
-  $RoutePayload = @{
-    "id" = "route-llama-server"
-    "name" = "Route to llama-server"
-    "description" = "Route all requests to llama-server provider"
-    "enabled" = $true
-    "cel_expression" = "true"
-    "scope" = "global"
-    "priority" = 100
-  } | ConvertTo-Json -Depth 10
-  
-  $RouteResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/v1/routing-rules" -Payload $RoutePayload
-  if ($RouteResult.StatusCode -in @(200, 201, 204)) {
-    Write-Host "  Routing rule 'route-llama-server' created." -ForegroundColor Green
-  } else {
-    Write-Host "  Warning: Routing rule creation returned HTTP $($RouteResult.StatusCode)" -ForegroundColor Yellow
-  }
-}
-
-# 5. Create routing targets for each model (idempotent)
-Write-Host "Creating routing targets..."
-foreach ($ModelName in $ModelNames) {
-  $TargetEndpoint = "/api/v1/routing-targets/route-llama-server-$ModelName"
-  $TargetExists = Test-BifrostApiExists -Endpoint $TargetEndpoint
-  
-  if ($TargetExists) {
-    Write-Host "  Routing target for '$ModelName' already exists, skipping." -ForegroundColor Yellow
-    continue
-  }
-  
-  $TargetPayload = @{
-    "rule_id" = "route-llama-server"
-    "provider" = "llama-server"
-    "model" = $ModelName
-    "key_id" = "llama-server-key"
-    "weight" = 1.0
-  } | ConvertTo-Json -Depth 10
-  
-  $TargetResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/v1/routing-targets" -Payload $TargetPayload
-  if ($TargetResult.StatusCode -in @(200, 201, 204)) {
-    Write-Host "  Routing target for '$ModelName' created." -ForegroundColor Green
-  } else {
-    Write-Host "  Warning: Failed to create routing target for '$ModelName' (HTTP $($TargetResult.StatusCode))" -ForegroundColor Yellow
-  }
-}
-
-# 6. Create virtual key (idempotent)
-Write-Host "Creating virtual key..."
-$VkEndpoint = "/api/v1/governance/virtual-keys/vk-llama-server"
-$VkExists = Test-BifrostApiExists -Endpoint $VkEndpoint
-
-if ($VkExists) {
-  Write-Host "  Virtual key 'vk-llama-server' already exists, skipping." -ForegroundColor Yellow
-} else {
-  $VkPayload = @{
-    "id" = "vk-llama-server"
-    "name" = "llama-server-key"
-    "value" = $VkValue
-    "is_active" = $true
-    "allow_all_providers" = $true
-  } | ConvertTo-Json -Depth 10
-  
-  $VkResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/v1/governance/virtual-keys" -Payload $VkPayload
-  if ($VkResult.StatusCode -in @(200, 201, 204)) {
-    Write-Host "  Virtual key 'vk-llama-server' created." -ForegroundColor Green
-  } else {
-    Write-Host "  Warning: Virtual key creation returned HTTP $($VkResult.StatusCode)" -ForegroundColor Yellow
-  }
-}
-
-# 7. Create virtual key provider config (idempotent)
-Write-Host "Creating virtual key provider config..."
-$VkProviderEndpoint = "/api/v1/governance/virtual-key-provider-configs/vk-llama-server-llama-server"
-$VkProviderExists = Test-BifrostApiExists -Endpoint $VkProviderEndpoint
-
-if ($VkProviderExists) {
-  Write-Host "  Virtual key provider config already exists, skipping." -ForegroundColor Yellow
-} else {
-  $ModelsJson = $ModelNames | ConvertTo-Json -Compress
-  $VkProviderPayload = @{
-    "virtual_key_id" = "vk-llama-server"
-    "provider" = "llama-server"
-    "allowed_models" = $ModelNames
-    "blacklisted_models" = @()
-    "allow_all_keys" = $true
-    "weight" = 1.0
-  } | ConvertTo-Json -Depth 10
-  
-  $VkProviderResult = Invoke-BifrostApi -Method "POST" -Endpoint "/api/v1/governance/virtual-key-provider-configs" -Payload $VkProviderPayload
-  if ($VkProviderResult.StatusCode -in @(200, 201, 204)) {
-    Write-Host "  Virtual key provider config created." -ForegroundColor Green
-  } else {
-    Write-Host "  Warning: Virtual key provider config returned HTTP $($VkProviderResult.StatusCode)" -ForegroundColor Yellow
-  }
+  Write-Host "  Warning: Setup call returned HTTP $($SetupResult.StatusCode). You may need to complete setup manually." -ForegroundColor Yellow
+  Write-Host "  Response: $($SetupResult.Raw)"
 }
 
 #==============================================================================
@@ -674,18 +531,15 @@ Write-Host "  Virtual Key:     $VkValue"
 Write-Host ""
 Write-Host "To complete setup manually (if not done above):"
 $setupBody = @{
-    '$schema' = "https://www.getbifrost.ai/schema"
-    setup_token = $BifrostSetupToken
-    client = @{
+    client_config = @{
         enforce_auth_on_inference = $true
+        log_retention_days = 365
     }
-    governance = @{
-        auth_config = @{
-            setup_token = $BifrostSetupToken
-            admin_username = "bifrost"
-            admin_password = $DefaultAdminPassword
-            is_enabled = $true
-        }
+    auth_config = @{
+        setup_token = $BifrostSetupToken
+        admin_username = "bifrost"
+        admin_password = $DefaultAdminPassword
+        is_enabled = $true
     }
 } | ConvertTo-Json -Depth 10
 Write-Host "  Invoke-WebRequest -Method PUT -Uri http://localhost:$BifrostPort/api/config"

@@ -59,7 +59,7 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   if [ -z "${BinaryPath}" ]; then
     BinaryPath="/usr/local/bin/llama"
   fi
-  LogPath="/var/log/llama/llama-server.log"
+  LogPath="/var/log/llama-server.log"
 fi
 
 # Use sudo only when not already running as root (containers often lack sudo)
@@ -284,7 +284,11 @@ echo "llama binary found at ${BinaryPath} (installed from llama-app)"
 # Create directories
 # ---------------------------------------------------------------------------
 mkdir -p "${WorkingDir}"
-mkdir -p "$(dirname "${LogPath}")"
+LogDir=$(dirname "${LogPath}")
+if [ ! -d "$LogDir" ]; then
+    echo "Creating $LogDir ..."
+    mkdir -p "$(dirname "${LogPath}")"
+fi
 
 # ---------------------------------------------------------------------------
 # Create service environment file (only if it doesn't exist)

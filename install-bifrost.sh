@@ -176,7 +176,11 @@ echo "Downloading bifrost binaries..."
 
 # Create installation directories
 mkdir -p "${BinaryDir}"
-mkdir -p "$(dirname "${LogPath}")"
+LogDir=$(dirname "${LogPath}")
+if [ ! -d "$LogDir" ]; then
+    echo "Creating $LogDir ..."
+    mkdir -p "$(dirname "${LogPath}")"
+fi
 mkdir -p "${WorkingDir}"
 
 # Download bifrost CLI
@@ -491,7 +495,7 @@ fi
 echo "Waiting for bifrost-http to be ready on port ${BIFROST_PORT:-8080}..."
 BifrostPort="${BIFROST_PORT:-8080}"
 for i in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:${BifrostPort}/api/config" >/dev/null 2>&1; then
+  if curl -fsS -H "X-Bifrost-Setup-Token: ${BIFROST_SETUP_TOKEN}" "http://127.0.0.1:${BifrostPort}/api/config" >/dev/null 2>&1; then
     echo "bifrost-http is ready"
     break
   fi
@@ -500,54 +504,115 @@ for i in $(seq 1 30); do
 done
 
 # ---------------------------------------------------------------------------
-# Complete setup via PUT /api/config
+# Register llama-server provider + virtual key
+# Done BEFORE creating the admin account: while dashboard auth is inactive,
+# the X-Bifrost-Setup-Token header authorizes management API calls. Once the
+# admin exists, that header stops working (a login session is required).
+# Endpoints/payloads verified against bifrost v2.6.0 (maximhq/bifrost).
 # ---------------------------------------------------------------------------
 SETUP_TOKEN="${BIFROST_SETUP_TOKEN}"
+BifrostApiUrl="http://127.0.0.1:${BifrostPort}"
+
+if command -v curl >/dev/null 2>&1; then
+  # 1. Register llama-server as a keyless custom OpenAI-compatible provider
+  echo "Registering llama-server as a provider..."
+  ProviderPayload=$(cat << EOF
+{
+  "provider": "llama-server",
+  "network_config": {
+    "base_url": "http://${LlamaHost}:${LlamaPort}/v1",
+    "allow_private_network": true
+  },
+  "custom_provider_config": {
+    "base_provider_type": "openai",
+    "is_key_less": true
+  }
+}
+EOF
+)
+  ProviderResponse=$(curl -s -w "\n%{http_code}" -X POST "${BifrostApiUrl}/api/providers" \
+    -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
+    -H "Content-Type: application/json" \
+    -d "${ProviderPayload}" 2>/dev/null) || true
+  ProviderCode=$(echo "${ProviderResponse}" | tail -n1)
+  ProviderBody=$(echo "${ProviderResponse}" | sed '$d')
+  echo "  Provider registration HTTP code: ${ProviderCode}"
+  if [ "${ProviderCode}" != "200" ] && [ "${ProviderCode}" != "201" ]; then
+    echo "  Provider registration response: ${ProviderBody}"
+  fi
+
+  # 2. Ask the provider to publish its model list into the catalog
+  echo "  Refreshing llama-server model catalog..."
+  curl -s -X POST "${BifrostApiUrl}/api/providers/llama-server/refresh-models" \
+    -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
+    -H "Content-Type: application/json" >/dev/null 2>&1 || true
+
+  # 3. Create a virtual key (the server generates the value)
+  echo "Creating virtual key..."
+  VkPayload='{"name": "llama-server-vk", "is_active": true, "allow_all_providers": true}'
+  VkResponse=$(curl -s -w "\n%{http_code}" -X POST "${BifrostApiUrl}/api/governance/virtual-keys" \
+    -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
+    -H "Content-Type: application/json" \
+    -d "${VkPayload}" 2>/dev/null) || true
+  VkCode=$(echo "${VkResponse}" | tail -n1)
+  VkBody=$(echo "${VkResponse}" | sed '$d')
+  echo "  Virtual key creation HTTP code: ${VkCode}"
+
+  VK_VALUE=""
+  if [ "${VkCode}" = "200" ] || [ "${VkCode}" = "201" ]; then
+    if command -v jq >/dev/null 2>&1; then
+      VK_VALUE=$(echo "${VkBody}" | jq -r '.value // .virtual_key.value // empty' 2>/dev/null) || true
+    fi
+    if [ -z "${VK_VALUE}" ]; then
+      VK_VALUE=$(echo "${VkBody}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//')
+    fi
+  fi
+  if [ -n "${VK_VALUE}" ]; then
+    echo "  Virtual key created: ${VK_VALUE}"
+    # Persist for the goose installer (it reads this env file)
+    if [ -f "${EnvFile}" ]; then
+      if grep -q '^BIFROST_VK=' "${EnvFile}"; then
+        sed -i "s|^BIFROST_VK=.*|BIFROST_VK=${VK_VALUE}|" "${EnvFile}"
+      else
+        echo "BIFROST_VK=${VK_VALUE}" >> "${EnvFile}"
+      fi
+      echo "  BIFROST_VK written to ${EnvFile}"
+    fi
+  else
+    echo "  Warning: could not obtain virtual key value from response: ${VkBody}"
+  fi
+else
+  echo "curl not available. Skipping provider/virtual-key registration."
+fi
+
+# ---------------------------------------------------------------------------
+# Complete setup via PUT /api/config (creates the admin account; done LAST -
+# once the admin exists, dashboard auth activates and the setup-token header
+# no longer authorizes management calls)
+# ---------------------------------------------------------------------------
 ADMIN_USERNAME="bifrost"
 ADMIN_PASSWORD="ChangeMe"
 
-echo "Completing bifrost setup via PUT /api/config..."
+echo "Creating admin account via PUT /api/config..."
 
-# Build the config payload
 CONFIG_PAYLOAD=$(cat << EOF
 {
-  "\$schema": "https://www.getbifrost.ai/schema",
-  "setup_token": "${SETUP_TOKEN}",
-  "client": {
+  "client_config": {
     "enforce_auth_on_inference": true,
     "log_retention_days": 365
   },
-  "config_store": {
-    "enabled": true,
-    "type": "sqlite",
-    "config": {
-      "path": "./config.db"
-    }
-  },
-  "logs_store": {
-    "enabled": true,
-    "type": "sqlite",
-    "config": {
-      "path": "./logs.db"
-    }
-  },
-  "governance": {
-    "auth_config": {
-      "setup_token": "${SETUP_TOKEN}",
-      "admin_username": "${ADMIN_USERNAME}",
-      "admin_password": "${ADMIN_PASSWORD}",
-      "is_enabled": true
-    }
+  "auth_config": {
+    "setup_token": "${SETUP_TOKEN}",
+    "admin_username": "${ADMIN_USERNAME}",
+    "admin_password": "${ADMIN_PASSWORD}",
+    "is_enabled": true
   }
 }
 EOF
 )
 
-# Send the setup request
 if command -v curl >/dev/null 2>&1; then
-  echo "Sending PUT /api/config with X-Bifrost-Setup-Token header..."
-
-  SetupResponse=$(curl -s -w "\n%{http_code}" -X PUT "http://127.0.0.1:${BifrostPort}/api/config" \
+  SetupResponse=$(curl -s -w "\n%{http_code}" -X PUT "${BifrostApiUrl}/api/config" \
     -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
     -H "Content-Type: application/json" \
     -d "${CONFIG_PAYLOAD}" 2>/dev/null) || true
@@ -559,161 +624,13 @@ if command -v curl >/dev/null 2>&1; then
   echo "Setup response body: ${SetupBody}"
 
   if [ "${SetupHttpCode}" = "200" ] || [ "${SetupHttpCode}" = "201" ] || [ "${SetupHttpCode}" = "204" ]; then
-    echo "Bifrost setup completed successfully!"
+    echo "Bifrost setup completed successfully (admin account created)!"
   else
     echo "Warning: Setup call returned HTTP ${SetupHttpCode}. You may need to complete setup manually."
   fi
 else
   echo "curl not available. Manual setup required."
 fi
-
-# ---------------------------------------------------------------------------
-# Register llama-server as a provider via API calls
-# ---------------------------------------------------------------------------
-echo "Registering llama-server as a provider in bifrost-http via API..."
-
-BifrostUrl="http://127.0.0.1:${BifrostPort}"
-
-# Generate virtual key value
-VK_VALUE="sk-vk-llama-server-$(openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | base64 | tr -dc 'a-z0-9' | head -c 16)"
-
-# Helper: make authenticated API call
-api_call() {
-  local method="$1"
-  local endpoint="$2"
-  local payload="$3"
-
-  curl -s -w "\n%{http_code}" -X "${method}" "${BifrostUrl}${endpoint}" \
-    -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
-    -H "Content-Type: application/json" \
-    -d "${payload}" 2>/dev/null
-}
-
-# 1. Register llama-server provider
-echo "  Registering provider: llama-server..."
-ProviderPayload=$(cat << EOF
-{
-  "name": "llama-server",
-  "type": "openai",
-  "base_url": "http://${LlamaHost}:${LlamaPort}/v1",
-  "api_key": "",
-  "status": "active",
-  "description": "Llama.cpp server registered via install script"
-}
-EOF
-)
-api_call "POST" "/api/v1/providers" "${ProviderPayload}" || echo "  Warning: Provider registration API call failed"
-
-# 2. Register API key for the provider
-echo "  Registering API key..."
-KeyPayload=$(cat << EOF
-{
-  "provider": "llama-server",
-  "key_id": "llama-server-key",
-  "name": "llama-server-key",
-  "value": "sk-llama-server",
-  "enabled": true
-}
-EOF
-)
-api_call "POST" "/api/v1/keys" "${KeyPayload}" || echo "  Warning: Key registration API call failed"
-
-# 3. Discover and register models from llama-server
-echo "  Discovering llama-server models..."
-LlamaModels=$(curl -fsS "http://${LlamaHost}:${LlamaPort}/v1/models" 2>/dev/null || echo "{}")
-
-if command -v jq >/dev/null 2>&1; then
-  ModelNames=$(echo "${LlamaModels}" | jq -r '.data[].id // empty' 2>/dev/null || echo "")
-else
-  ModelNames=$(echo "${LlamaModels}" | grep -o '"id": *"[^"]*"' | sed 's/"id": *//; s/"//g' 2>/dev/null || echo "")
-fi
-
-if [ -n "${ModelNames}" ]; then
-  echo "  Discovered models:"
-  echo "${ModelNames}" | while read -r ModelName; do
-    [ -z "${ModelName}" ] && continue
-    echo "    Registering model: ${ModelName}"
-    ModelPayload=$(cat << EOF
-{
-  "provider": "llama-server",
-  "model": "${ModelName}",
-  "name": "${ModelName}"
-}
-EOF
-)
-    api_call "POST" "/api/v1/models" "${ModelPayload}" || echo "  Warning: Failed to register model ${ModelName}"
-  done
-else
-  echo "  Warning: No models discovered from llama-server, skipping model registration"
-fi
-
-# 4. Create routing rule
-echo "  Creating routing rule..."
-RoutePayload=$(cat << EOF
-{
-  "id": "route-llama-server",
-  "name": "Route to llama-server",
-  "description": "Route all requests to llama-server provider",
-  "enabled": true,
-  "cel_expression": "true",
-  "scope": "global",
-  "priority": 100
-}
-EOF
-)
-api_call "POST" "/api/v1/routing-rules" "${RoutePayload}" || echo "  Warning: Routing rule creation API call failed"
-
-# 5. Create routing target for each model
-echo "  Creating routing targets..."
-for ModelName in ${ModelNames}; do
-  [ -z "${ModelName}" ] && continue
-  TargetPayload=$(cat << EOF
-{
-  "rule_id": "route-llama-server",
-  "provider": "llama-server",
-  "model": "${ModelName}",
-  "key_id": "llama-server-key",
-  "weight": 1.0
-}
-EOF
-)
-    api_call "POST" "/api/v1/routing-targets" "${TargetPayload}" || echo "  Warning: Failed to create routing target for ${ModelName}"
-done
-
-# 6. Create virtual key
-echo "  Creating virtual key..."
-VkPayload=$(cat << EOF
-{
-  "id": "vk-llama-server",
-  "name": "llama-server-key",
-  "value": "${VK_VALUE}",
-  "is_active": true,
-  "allow_all_providers": true
-}
-EOF
-)
-api_call "POST" "/api/v1/governance/virtual-keys" "${VkPayload}" || echo "  Warning: Virtual key creation API call failed"
-
-# 7. Create virtual key provider config with discovered models
-echo "  Creating virtual key provider config..."
-ModelsJson=$(echo "${ModelNames}" | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || echo "[]")
-VkProviderPayload=$(cat << EOF
-{
-  "virtual_key_id": "vk-llama-server",
-  "provider": "llama-server",
-  "allowed_models": ${ModelsJson},
-  "blacklisted_models": [],
-  "allow_all_keys": true,
-  "weight": 1.0
-}
-EOF
-)
-api_call "POST" "/api/v1/governance/virtual-key-provider-configs" "${VkProviderPayload}" || echo "  Warning: Virtual key provider config API call failed"
-
-echo "llama-server provider registration attempted via bifrost-http API"
-echo "  Virtual key: ${VK_VALUE}"
-echo "  Provider: llama-server (http://${LlamaHost}:${LlamaPort}/v1)"
-echo "  Models: ${ModelNames} discovered and registered"
 
 # ---------------------------------------------------------------------------
 # Final status
@@ -736,7 +653,7 @@ echo "To complete setup manually (if not done above):"
 echo "  curl -X PUT http://127.0.0.1:${BifrostPort}/api/config \\"
 echo "    -H \"X-Bifrost-Setup-Token: ${BIFROST_SETUP_TOKEN}\" \\"
 echo "    -H \"Content-Type: application/json\" \\"
-echo "    -d '{\"\$schema\": \"https://www.getbifrost.ai/schema\", \"setup_token\": \"${BIFROST_SETUP_TOKEN}\", \"client\": {\"enforce_auth_on_inference\": true}, \"governance\": {\"auth_config\": {\"setup_token\": \"${BIFROST_SETUP_TOKEN}\", \"admin_username\": \"bifrost\", \"admin_password\": \"ChangeMe\", \"is_enabled\": true}}}'"
+echo "    -d '{\"client_config\": {\"enforce_auth_on_inference\": true, \"log_retention_days\": 365}, \"auth_config\": {\"setup_token\": \"${BIFROST_SETUP_TOKEN}\", \"admin_username\": \"bifrost\", \"admin_password\": \"ChangeMe\", \"is_enabled\": true}}'"
 echo ""
 if command -v systemctl >/dev/null 2>&1; then
   echo "Service status:"
