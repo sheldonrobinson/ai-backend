@@ -72,7 +72,7 @@ if ($IsSystem) {
   $BinaryPath = Join-Path $BinaryDir "goose.exe"
   $WorkingDir = "C:\ProgramData\goose"
   $ConfigDir = "C:\ProgramData\goose\config"
-  $ConfigFile = Join-Path $ConfigDir "config.yaml"
+  $ConfigFile = Join-Path $ConfigDir "init-config.yaml"
   $LogPath = Join-Path $WorkingDir "goose.log"
   $EnvFile = Join-Path $ConfigDir "goose.env"
 } else {
@@ -80,7 +80,7 @@ if ($IsSystem) {
   $BinaryPath = Join-Path $BinaryDir "goose.exe"
   $WorkingDir = Join-Path $env:APPDATA "goose"
   $ConfigDir = Join-Path $env:APPDATA "goose\config"
-  $ConfigFile = Join-Path $ConfigDir "config.yaml"
+  $ConfigFile = Join-Path $ConfigDir "init-config.yaml"
   $LogPath = Join-Path $WorkingDir "goose.log"
   $EnvFile = Join-Path $ConfigDir "goose.env"
 }

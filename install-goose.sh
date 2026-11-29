@@ -12,7 +12,7 @@ ServiceGroup="goose"
 SharedGroup="ai-users"
 WorkingDir="${HOME}/.local/share/goose"
 ConfigDir="${HOME}/.config/goose"
-ConfigFile="${ConfigDir}/config.yaml"
+ConfigFile="${ConfigDir}/init-config.yaml"
 LogPath="${HOME}/.local/state/goose/goose.log"
 EnvFile="${WorkingDir}/service.env"
 SystemDeployment=false
@@ -115,7 +115,7 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   SYSTEM_DEPLOYMENT=true
   WorkingDir="/var/local/goose"
   ConfigDir="/srv/goose/.config/goose"
-  ConfigFile="${ConfigDir}/config.yaml"
+  ConfigFile="${ConfigDir}/init-config.yaml"
   LogPath="/var/log/goose.log"
   EnvFile="${WorkingDir}/service.env"
 fi
