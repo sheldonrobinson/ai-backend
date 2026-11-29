@@ -8,6 +8,7 @@ set -euo pipefail
 ServerName="llama-server"
 ServiceUser="llama"
 ServiceGroup="llama"
+SharedGroup="ai-users"
 WorkingDir="${HOME}/.local/share/llama"
 BinaryPath=""
 LogPath="${HOME}/.local/state/llama/llama-server.log"
@@ -318,7 +319,9 @@ LOG_LEVEL=info
 EOF
 fi
 
-chmod 644 "${EnvFile}"
+# Keep the file private while writing; system deployments grant shared read
+# access after the ai-users group is configured below.
+chmod 600 "${EnvFile}"
 
 # If --host-mode was explicitly passed, apply it to an already-provisioned
 # service.env as well (fresh installs above already embed BindHost)
@@ -440,6 +443,10 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   if ! id "${ServiceUser}" >/dev/null 2>&1; then
     ${SUDO} useradd -r -s /bin/false -m -d /srv/llama "${ServiceUser}" 2>/dev/null || true
   fi
+  if ! getent group "${SharedGroup}" >/dev/null 2>&1; then
+    ${SUDO} groupadd --system "${SharedGroup}"
+  fi
+  ${SUDO} usermod -a -G "${SharedGroup}" "${ServiceUser}"
 
   ${SUDO} mkdir -p "${WorkingDir}"
   ${SUDO} chown -R "${ServiceUser}:${ServiceGroup}" "${WorkingDir}" 2>/dev/null || true
@@ -447,7 +454,8 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   ${SUDO} touch "${LogPath}" 2>/dev/null || true
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
   if [ -f "${EnvFile}" ]; then
-    ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${EnvFile}" 2>/dev/null || true
+    ${SUDO} chown "${ServiceUser}:${SharedGroup}" "${EnvFile}"
+    ${SUDO} chmod 640 "${EnvFile}"
   fi
 else
   if [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then

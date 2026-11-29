@@ -48,6 +48,13 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   EnvFile="${WorkingDir}/service.env"
 fi
 
+# Use sudo only when not already running as root (containers often lack sudo)
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=""
+else
+  SUDO="sudo"
+fi
+
 echo "bifrost-http uninstallation mode: ${SYSTEM_DEPLOYMENT:+system} ${Purge:+purge}"
 
 # ---------------------------------------------------------------------------
@@ -57,8 +64,8 @@ echo "Stopping and disabling bifrost-http service..."
 
 if command -v systemctl >/dev/null 2>&1; then
   if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-    sudo systemctl stop "${ServerName}.service" 2>/dev/null || true
-    sudo systemctl disable "${ServerName}.service" 2>/dev/null || true
+    ${SUDO} systemctl stop "${ServerName}.service" 2>/dev/null || true
+    ${SUDO} systemctl disable "${ServerName}.service" 2>/dev/null || true
   else
     systemctl --user stop "${ServerName}.service" 2>/dev/null || true
     systemctl --user disable "${ServerName}.service" 2>/dev/null || true
@@ -71,8 +78,8 @@ fi
 echo "Removing service file..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -f "/etc/systemd/system/${ServerName}.service" 2>/dev/null || true
-  sudo systemctl daemon-reload 2>/dev/null || true
+  ${SUDO} rm -f "/etc/systemd/system/${ServerName}.service" 2>/dev/null || true
+  ${SUDO} systemctl daemon-reload 2>/dev/null || true
 else
   rm -f "${HOME}/.config/systemd/user/${ServerName}.service" 2>/dev/null || true
   systemctl --user daemon-reload 2>/dev/null || true
@@ -84,7 +91,7 @@ fi
 echo "Removing logrotate configuration..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -f "/etc/logrotate.d/${ServerName}" 2>/dev/null || true
+  ${SUDO} rm -f "/etc/logrotate.d/${ServerName}" 2>/dev/null || true
 else
   rm -f "/etc/logrotate.d/${ServerName}" 2>/dev/null || true
 fi
@@ -95,8 +102,8 @@ fi
 echo "Removing binaries..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -f "${BinaryPath}" 2>/dev/null || true
-  sudo rm -f "${CLIPath}" 2>/dev/null || true
+  ${SUDO} rm -f "${BinaryPath}" 2>/dev/null || true
+  ${SUDO} rm -f "${CLIPath}" 2>/dev/null || true
 else
   rm -f "${BinaryPath}" 2>/dev/null || true
   rm -f "${CLIPath}" 2>/dev/null || true
@@ -108,8 +115,8 @@ fi
 echo "Removing environment file and directories..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -f "${EnvFile}" 2>/dev/null || true
-  sudo rm -f "${LogPath}" 2>/dev/null || true
+  ${SUDO} rm -f "${EnvFile}" 2>/dev/null || true
+  ${SUDO} rm -f "${LogPath}" 2>/dev/null || true
 else
   rm -f "${EnvFile}" 2>/dev/null || true
   rm -f "${LogPath}" 2>/dev/null || true
@@ -122,12 +129,12 @@ if [ "${Purge}" = true ]; then
   echo "Purging all data directories..."
 
   if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-    sudo rm -rf "${WorkingDir}" 2>/dev/null || true
-    sudo rm -rf "/var/lib/bifrost" 2>/dev/null || true
-    sudo rm -rf "/var/local/bifrost" 2>/dev/null || true
-    sudo rm -rf "/srv/bifrost" 2>/dev/null || true
-    sudo rm -rf "/tmp/bifrost-app" 2>/dev/null || true
-    sudo rm -rf "/tmp/bifrost-http" 2>/dev/null || true
+    ${SUDO} rm -rf "${WorkingDir}" 2>/dev/null || true
+    ${SUDO} rm -rf "/var/lib/bifrost" 2>/dev/null || true
+    ${SUDO} rm -rf "/var/local/bifrost" 2>/dev/null || true
+    ${SUDO} rm -rf "/srv/bifrost" 2>/dev/null || true
+    ${SUDO} rm -rf "/tmp/bifrost-app" 2>/dev/null || true
+    ${SUDO} rm -rf "/tmp/bifrost-http" 2>/dev/null || true
   else
     rm -rf "${WorkingDir}" 2>/dev/null || true
     rm -rf "${HOME}/.config/bifrost" 2>/dev/null || true
@@ -143,7 +150,7 @@ fi
 # ---------------------------------------------------------------------------
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   echo "Removing service account ${ServiceUser}..."
-  sudo userdel "${ServiceUser}" 2>/dev/null || true
+  ${SUDO} userdel "${ServiceUser}" 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------------------

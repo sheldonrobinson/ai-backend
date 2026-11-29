@@ -9,6 +9,7 @@ PREFIX="/usr/local"
 ServerName="bifrost-http"
 ServiceUser="bifrost"
 ServiceGroup="bifrost"
+SharedGroup="ai-users"
 SystemDeployment=false
 BinaryDir="${PREFIX}/bin"
 BinaryPath="${BinaryDir}/bifrost-http"
@@ -277,6 +278,8 @@ GOVERNANCE_CHANGE_ON_LOGON=true
 EOF
 fi
 
+# Keep the file private while writing; system deployments grant shared read
+# access after the ai-users group is configured below.
 chmod 600 "${EnvFile}"
 
 # If host/llama options were explicitly passed, apply them to an
@@ -417,13 +420,18 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   if ! id "${ServiceUser}" >/dev/null 2>&1; then
     ${SUDO} useradd -r -s /bin/false -m -d /srv/bifrost "${ServiceUser}" 2>/dev/null || true
   fi
+  if ! getent group "${SharedGroup}" >/dev/null 2>&1; then
+    ${SUDO} groupadd --system "${SharedGroup}"
+  fi
+  ${SUDO} usermod -a -G "${SharedGroup}" "${ServiceUser}"
 
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${WorkingDir}" 2>/dev/null || true
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
   ${SUDO} touch "${LogPath}" 2>/dev/null || true
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
   if [ -f "${EnvFile}" ]; then
-    ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${EnvFile}" 2>/dev/null || true
+    ${SUDO} chown "${ServiceUser}:${SharedGroup}" "${EnvFile}"
+    ${SUDO} chmod 640 "${EnvFile}"
   fi
 else
   if [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
@@ -649,6 +657,12 @@ if [ -n "${ADMIN_PASSWORD}" ] && [ -f "${EnvFile}" ]; then
     echo "BIFROST_ADMIN_PASSWORD=\"${ADMIN_PASSWORD}\"" >> "${EnvFile}"
   fi
   echo "Admin password persisted to ${EnvFile}"
+fi
+
+# Re-apply shared access after all in-place environment file updates.
+if [ "${SYSTEM_DEPLOYMENT}" = true ] && [ -f "${EnvFile}" ]; then
+  ${SUDO} chown "${ServiceUser}:${SharedGroup}" "${EnvFile}"
+  ${SUDO} chmod 640 "${EnvFile}"
 fi
 
 # ---------------------------------------------------------------------------

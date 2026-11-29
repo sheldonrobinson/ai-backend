@@ -9,6 +9,7 @@ set -euo pipefail
 ServerName="goose"
 ServiceUser="goose"
 ServiceGroup="goose"
+SharedGroup="ai-users"
 WorkingDir="${HOME}/.local/share/goose"
 ConfigDir="${HOME}/.config/goose"
 ConfigFile="${ConfigDir}/config.yaml"
@@ -285,6 +286,19 @@ fi
 # When invoked via sudo, the invoking user's home is more likely to hold a
 # user-mode bifrost install than root's
 BifrostEnvCandidates="/var/local/bifrost/service.env ${HOME}/.config/bifrost/service.env"
+
+# Bifrost restricts service.env because it contains credentials. Read it
+# directly when permitted, otherwise use the installer's existing elevation.
+read_bifrost_env_value() {
+  local key="$1"
+  local file="$2"
+
+  if [ -r "${file}" ]; then
+    grep -E "^${key}=" "${file}" | tail -n1 | cut -d= -f2-
+  else
+    ${SUDO} grep -E "^${key}=" "${file}" | tail -n1 | cut -d= -f2-
+  fi
+}
 if [ -n "${SUDO_USER:-}" ]; then
   SudoUserHome="$(getent passwd "${SUDO_USER}" 2>/dev/null | cut -d: -f6 || true)"
   [ -n "${SudoUserHome}" ] && BifrostEnvCandidates="${BifrostEnvCandidates} ${SudoUserHome}/.config/bifrost/service.env"
@@ -293,10 +307,10 @@ if [ -z "${BIFROST_SETUP_TOKEN:-}" ] || [ -z "${BIFROST_VK:-}" ]; then
   for BifrostEnvCandidate in ${BifrostEnvCandidates}; do
     if [ -f "${BifrostEnvCandidate}" ]; then
       if [ -z "${BIFROST_SETUP_TOKEN:-}" ]; then
-        BIFROST_SETUP_TOKEN="$(grep -E '^BIFROST_SETUP_TOKEN=' "${BifrostEnvCandidate}" | tail -n1 | cut -d= -f2- || true)"
+        BIFROST_SETUP_TOKEN="$(read_bifrost_env_value BIFROST_SETUP_TOKEN "${BifrostEnvCandidate}" || true)"
       fi
       if [ -z "${BIFROST_VK:-}" ]; then
-        BIFROST_VK="$(grep -E '^BIFROST_VK=' "${BifrostEnvCandidate}" | tail -n1 | cut -d= -f2- || true)"
+        BIFROST_VK="$(read_bifrost_env_value BIFROST_VK "${BifrostEnvCandidate}" || true)"
       fi
       if [ -n "${BIFROST_SETUP_TOKEN}" ] || [ -n "${BIFROST_VK}" ]; then
         echo "Loaded bifrost credentials from ${BifrostEnvCandidate}"
@@ -392,6 +406,8 @@ LOG_LEVEL=info
 EOF
 fi
 
+# Keep the file private while writing; system deployments grant shared read
+# access after the ai-users group is configured below.
 chmod 600 "${EnvFile}"
 
 # If bifrost/llama endpoint options were explicitly passed, apply them to an
@@ -617,6 +633,10 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   if ! id "${ServiceUser}" >/dev/null 2>&1; then
     ${SUDO} useradd -r -s /bin/false -m -d /srv/goose "${ServiceUser}" 2>/dev/null || true
   fi
+  if ! getent group "${SharedGroup}" >/dev/null 2>&1; then
+    ${SUDO} groupadd --system "${SharedGroup}"
+  fi
+  ${SUDO} usermod -a -G "${SharedGroup}" "${ServiceUser}"
 
   ${SUDO} mkdir -p "${WorkingDir}"
   ${SUDO} chown -R "${ServiceUser}:${ServiceGroup}" "${WorkingDir}" 2>/dev/null || true
@@ -629,6 +649,10 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
   ${SUDO} touch "${LogPath}" 2>/dev/null || true
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
+  if [ -f "${EnvFile}" ]; then
+    ${SUDO} chown "${ServiceUser}:${SharedGroup}" "${EnvFile}"
+    ${SUDO} chmod 640 "${EnvFile}"
+  fi
 else
   if [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
     echo "Creating system user ${ServiceUser} (running with privileges)"

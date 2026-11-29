@@ -44,6 +44,13 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   LogPath="/var/log/llama-server.log"
 fi
 
+# Use sudo only when not already running as root (containers often lack sudo)
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=""
+else
+  SUDO="sudo"
+fi
+
 echo "llama-server uninstallation mode: ${SYSTEM_DEPLOYMENT:+system} ${Purge:+purge}"
 
 # ---------------------------------------------------------------------------
@@ -53,8 +60,8 @@ echo "Stopping and disabling llama-server service..."
 
 if command -v systemctl >/dev/null 2>&1; then
   if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-    sudo systemctl stop "${ServerName}.service" 2>/dev/null || true
-    sudo systemctl disable "${ServerName}.service" 2>/dev/null || true
+    ${SUDO} systemctl stop "${ServerName}.service" 2>/dev/null || true
+    ${SUDO} systemctl disable "${ServerName}.service" 2>/dev/null || true
   else
     systemctl --user stop "${ServerName}.service" 2>/dev/null || true
     systemctl --user disable "${ServerName}.service" 2>/dev/null || true
@@ -67,8 +74,8 @@ fi
 echo "Removing service file..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -f "/etc/systemd/system/${ServerName}.service" 2>/dev/null || true
-  sudo systemctl daemon-reload 2>/dev/null || true
+  ${SUDO} rm -f "/etc/systemd/system/${ServerName}.service" 2>/dev/null || true
+  ${SUDO} systemctl daemon-reload 2>/dev/null || true
 else
   rm -f "${HOME}/.config/systemd/user/${ServerName}.service" 2>/dev/null || true
   systemctl --user daemon-reload 2>/dev/null || true
@@ -80,7 +87,7 @@ fi
 echo "Removing logrotate configuration..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -f "/etc/logrotate.d/${ServerName}" 2>/dev/null || true
+  ${SUDO} rm -f "/etc/logrotate.d/${ServerName}" 2>/dev/null || true
 else
   rm -f "/etc/logrotate.d/${ServerName}" 2>/dev/null || true
 fi
@@ -91,7 +98,7 @@ fi
 echo "Removing binary..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -f "${BinaryPath}" 2>/dev/null || true
+  ${SUDO} rm -f "${BinaryPath}" 2>/dev/null || true
 else
   rm -f "${BinaryPath}" 2>/dev/null || true
 fi
@@ -102,8 +109,8 @@ fi
 echo "Removing directories..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-  sudo rm -rf "${WorkingDir}" 2>/dev/null || true
-  sudo rm -f "${LogPath}" 2>/dev/null || true
+  ${SUDO} rm -rf "${WorkingDir}" 2>/dev/null || true
+  ${SUDO} rm -f "${LogPath}" 2>/dev/null || true
 else
   rm -rf "${WorkingDir}" 2>/dev/null || true
   rm -f "${LogPath}" 2>/dev/null || true
@@ -116,13 +123,13 @@ if [ "${Purge}" = true ]; then
   echo "Purging all data directories..."
 
   if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-    sudo rm -rf "/var/lib/llama" 2>/dev/null || true
-    sudo rm -rf "/var/log/llama" 2>/dev/null || true
-    sudo rm -rf "/srv/llama" 2>/dev/null || true
+    ${SUDO} rm -rf "/var/lib/llama" 2>/dev/null || true
+    ${SUDO} rm -rf "/var/log/llama" 2>/dev/null || true
+    ${SUDO} rm -rf "/srv/llama" 2>/dev/null || true
     # Remove any additional model/data directories
-    sudo rm -rf "/usr/local/share/llama" 2>/dev/null || true
-    sudo rm -rf "/usr/local/etc/llama" 2>/dev/null || true
-    sudo rm -rf "/usr/local/var/llama" 2>/dev/null || true
+    ${SUDO} rm -rf "/usr/local/share/llama" 2>/dev/null || true
+    ${SUDO} rm -rf "/usr/local/etc/llama" 2>/dev/null || true
+    ${SUDO} rm -rf "/usr/local/var/llama" 2>/dev/null || true
   else
     rm -rf "${HOME}/.local/share/llama" 2>/dev/null || true
     rm -rf "${HOME}/.local/state/llama" 2>/dev/null || true
@@ -139,7 +146,7 @@ fi
 # ---------------------------------------------------------------------------
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   echo "Removing service account ${ServiceUser}..."
-  sudo userdel "${ServiceUser}" 2>/dev/null || true
+  ${SUDO} userdel "${ServiceUser}" 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------------------

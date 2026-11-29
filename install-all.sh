@@ -126,6 +126,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Use sudo only when not already running as root (containers often lack sudo)
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=""
+else
+  SUDO="sudo"
+fi
+
 # ---------------------------------------------------------------------------
 # Resolve script directory for sibling scripts
 # ---------------------------------------------------------------------------
@@ -255,9 +262,9 @@ echo ""
 echo "Service status:"
 if command -v systemctl >/dev/null 2>&1; then
   if [ "${SystemDeployment}" = true ]; then
-    sudo systemctl status llama-server.service --no-pager 2>/dev/null || true
-    sudo systemctl status bifrost-http.service --no-pager 2>/dev/null || true
-    sudo systemctl status goose.service --no-pager 2>/dev/null || true
+    ${SUDO} systemctl status llama-server.service --no-pager 2>/dev/null || true
+    ${SUDO} systemctl status bifrost-http.service --no-pager 2>/dev/null || true
+    ${SUDO} systemctl status goose.service --no-pager 2>/dev/null || true
   else
     systemctl --user status llama-server.service --no-pager 2>/dev/null || true
     systemctl --user status bifrost-http.service --no-pager 2>/dev/null || true
