@@ -284,7 +284,7 @@ fi
 # admin account exists)
 # When invoked via sudo, the invoking user's home is more likely to hold a
 # user-mode bifrost install than root's
-BifrostEnvCandidates="/var/lib/bifrost/service.env ${HOME}/.config/bifrost/service.env"
+BifrostEnvCandidates="/var/local/bifrost/service.env ${HOME}/.config/bifrost/service.env"
 if [ -n "${SUDO_USER:-}" ]; then
   SudoUserHome="$(getent passwd "${SUDO_USER}" 2>/dev/null | cut -d: -f6 || true)"
   [ -n "${SudoUserHome}" ] && BifrostEnvCandidates="${BifrostEnvCandidates} ${SudoUserHome}/.config/bifrost/service.env"
