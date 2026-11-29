@@ -236,6 +236,17 @@ else
 fi
 export BIFROST_SETUP_TOKEN
 
+# Keep the env file in sync with the resolved token so the service (which
+# sources this file at start) and the script always agree - the file may
+# predate this run or lack the line entirely
+if [ -f "${EnvFile}" ]; then
+  if grep -q '^BIFROST_SETUP_TOKEN=' "${EnvFile}"; then
+    sed -i "s|^BIFROST_SETUP_TOKEN=.*|BIFROST_SETUP_TOKEN=${BIFROST_SETUP_TOKEN}|" "${EnvFile}"
+  else
+    echo "BIFROST_SETUP_TOKEN=${BIFROST_SETUP_TOKEN}" >> "${EnvFile}"
+  fi
+  echo "BIFROST_SETUP_TOKEN written to ${EnvFile}"
+fi
 # ---------------------------------------------------------------------------
 # Create service environment file (only if it doesn't exist)
 # ---------------------------------------------------------------------------
@@ -549,7 +560,7 @@ EOF
   VK_VALUE=""
   VKsResponse=$(curl -s "${BifrostApiUrl}/api/governance/virtual-keys" \
     -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" 2>/dev/null) || true
-  VK_VALUE=$(echo "${VKsResponse}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//')
+  VK_VALUE=$(echo "${VKsResponse}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//' || true)
   if [ -n "${VK_VALUE}" ]; then
     echo "  Existing virtual key found; reusing it."
   fi
@@ -569,7 +580,7 @@ EOF
       VK_VALUE=$(echo "${VkBody}" | jq -r '.value // .virtual_key.value // empty' 2>/dev/null) || true
     fi
     if [ -z "${VK_VALUE}" ]; then
-      VK_VALUE=$(echo "${VkBody}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//')
+      VK_VALUE=$(echo "${VkBody}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//' || true)
     fi
   fi
   fi

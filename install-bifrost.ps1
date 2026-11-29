@@ -194,11 +194,39 @@ Write-Host "Installed bifrost CLI to $BinaryCliPath"
 Write-Host "Installed bifrost-http to $BinaryPath"
 
 #==============================================================================
-# Generate setup token
+# Resolve setup token: reuse the one in the existing service.env so the
+# service (which sources this file) and the script always agree; generate
+# only when absent
 #==============================================================================
-Write-Host "Generating BIFROST_SETUP_TOKEN..."
-$BifrostSetupToken = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32) | ForEach-Object { $_.ToString("x2") } -join ""
-Write-Host "BIFROST_SETUP_TOKEN generated (length: $($BifrostSetupToken.Length))"
+$BifrostSetupToken = ""
+try {
+  if (Test-Path $EnvFile) {
+    $EnvContent = Get-Content $EnvFile -Raw
+    $TokenMatch = [regex]::Match($EnvContent, '(?m)^BIFROST_SETUP_TOKEN=(.*)$')
+    if ($TokenMatch.Success) { $BifrostSetupToken = $TokenMatch.Groups[1].Value.Trim() }
+  }
+} catch { }
+if ($BifrostSetupToken) {
+  Write-Host "BIFROST_SETUP_TOKEN reused from existing service.env (length: $($BifrostSetupToken.Length))"
+} else {
+  Write-Host "Generating BIFROST_SETUP_TOKEN..."
+  $BifrostSetupToken = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32) | ForEach-Object { $_.ToString("x2") } -join ""
+  Write-Host "BIFROST_SETUP_TOKEN generated (length: $($BifrostSetupToken.Length))"
+}
+
+# Keep the env file in sync with the resolved token
+try {
+  if (Test-Path $EnvFile) {
+    $EnvContent = Get-Content $EnvFile -Raw
+    if ($EnvContent -match '(?m)^BIFROST_SETUP_TOKEN=.*$') {
+      $EnvContent = $EnvContent -replace '(?m)^BIFROST_SETUP_TOKEN=.*$', "BIFROST_SETUP_TOKEN=$BifrostSetupToken"
+    } else {
+      $EnvContent = $EnvContent.TrimEnd("`r", "`n") + "`r`nBIFROST_SETUP_TOKEN=$BifrostSetupToken`r`n"
+    }
+    Set-Content -Path $EnvFile -Value $EnvContent -Encoding utf8 -NoNewline
+    Write-Host "BIFROST_SETUP_TOKEN written to $EnvFile"
+  }
+} catch { }
 
 #==============================================================================
 # Create service environment file (only if it doesn't exist)
