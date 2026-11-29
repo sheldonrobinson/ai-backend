@@ -242,6 +242,7 @@ foreach ($dir in @($WorkingDir, $ConfigDir, (Split-Path -Parent $LogPath))) {
 #==============================================================================
 $BifrostBaseUrl = "http://${BifrostHost}:$BifrostPort"
 $LlamaBaseUrl = "http://${LlamaHost}:$LlamaPort"
+$JqCommand = Get-Command jq -ErrorAction SilentlyContinue
 
 # Read BIFROST_SETUP_TOKEN and BIFROST_VK from bifrost env file if available
 # (the VK is persisted there by install-bifrost.ps1 at creation time; reading
@@ -277,20 +278,27 @@ try {
   $VkResponse = Invoke-WebRequest -Uri "$BifrostBaseUrl/api/governance/virtual-keys" `
     -Headers @{ "X-Bifrost-Setup-Token" = $BifrostSetupToken } `
     -UseBasicParsing -ErrorAction Stop
-  $VkData = $VkResponse.Content | ConvertFrom-Json -AsHashtable -ErrorAction SilentlyContinue
-  
-  if ($VkData) {
-    # Try different response shapes
-    $Keys = $null
-    if ($VkData.PSObject.Properties.Name -contains "keys") {
-      $Keys = $VkData.keys
-    } elseif ($VkData -is [array]) {
-      $Keys = $VkData
+  if ($JqCommand) {
+    $JqVkFilter = 'if type == "array" then .[0].value // empty elif type == "object" then .keys[0].value // empty else empty end'
+    $DiscoveredVk = $VkResponse.Content | & $JqCommand -r $JqVkFilter 2>$null
+    if ($LASTEXITCODE -eq 0 -and $DiscoveredVk) {
+      $BifrostVk = ([string]($DiscoveredVk | Select-Object -First 1)).Trim()
+      Write-Host "  Discovered BIFROST_VK from API using jq"
     }
-    
-    if ($Keys -and $Keys.Count -gt 0) {
-      $BifrostVk = $Keys[0].value
-      Write-Host "  Discovered BIFROST_VK from API"
+  } else {
+    $VkData = $VkResponse.Content | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    if ($VkData) {
+      # Native PowerShell fallback; jq remains the preferred structured parser.
+      $Keys = $null
+      if ($VkData.PSObject.Properties.Name -contains "keys") {
+        $Keys = $VkData.keys
+      } elseif ($VkData -is [array]) {
+        $Keys = $VkData
+      }
+      if ($Keys -and $Keys.Count -gt 0) {
+        $BifrostVk = $Keys[0].value
+        Write-Host "  Discovered BIFROST_VK from API"
+      }
     }
   }
 } catch {
@@ -300,6 +308,8 @@ try {
 if (-not $BifrostVk) {
   Write-Host "  Warning: Could not discover BIFROST_VK from bifrost-http API" -ForegroundColor Yellow
   Write-Host "  Ensure bifrost-http is running and setup is complete"
+  Write-Host "  goose will start, but bifrost inference calls will fail auth until the"
+  Write-Host "  key is set in the goose config (api_key / x-bf-vk) and $EnvFile."
   $BifrostVk = "CHANGE_ME"
 }
 }
@@ -312,13 +322,20 @@ Write-Host "Discovering llama-server model from $LlamaBaseUrl/v1/models..."
 
 try {
   $ModelsResponse = Invoke-WebRequest -Uri "$LlamaBaseUrl/v1/models" -UseBasicParsing -ErrorAction Stop
-  $ModelsData = $ModelsResponse.Content | ConvertFrom-Json -AsHashtable -ErrorAction SilentlyContinue
-  
-  if ($ModelsData -and $ModelsData.PSObject.Properties.Name -contains "data") {
-    $FirstModel = $ModelsData.data[0]
-    if ($FirstModel -and $FirstModel.id) {
-      $LlamaModel = $FirstModel.id
-      Write-Host "  Discovered model: $LlamaModel"
+  if ($JqCommand) {
+    $DiscoveredModel = $ModelsResponse.Content | & $JqCommand -r '.data[0].id // empty' 2>$null
+    if ($LASTEXITCODE -eq 0 -and $DiscoveredModel) {
+      $LlamaModel = ([string]($DiscoveredModel | Select-Object -First 1)).Trim()
+      Write-Host "  Discovered model using jq: $LlamaModel"
+    }
+  } else {
+    $ModelsData = $ModelsResponse.Content | ConvertFrom-Json -ErrorAction Stop
+    if ($ModelsData -and $ModelsData.PSObject.Properties.Name -contains "data") {
+      $FirstModel = $ModelsData.data[0]
+      if ($FirstModel -and $FirstModel.id) {
+        $LlamaModel = $FirstModel.id
+        Write-Host "  Discovered model: $LlamaModel"
+      }
     }
   }
 } catch {
@@ -385,6 +402,33 @@ $EnvContent = Get-Content $EnvFile -Raw
     Write-Host "  Updated LLAMA_ARG_PORT=$LlamaPort in $EnvFile"
   }
   Set-Content -Path $EnvFile -Value $EnvContent -Encoding utf8 -NoNewline
+}
+
+# Sync the discovered virtual key into existing env/config files. Bifrost may
+# regenerate it (for example after a DB reset), leaving stale credentials here.
+if ((Test-Path $EnvFile) -and $BifrostVk -and $BifrostVk -ne "CHANGE_ME") {
+  $EnvContent = Get-Content $EnvFile -Raw
+  $VkLine = [regex]::Match($EnvContent, '(?m)^BIFROST_VK=(.*)$')
+  if ($VkLine.Success) {
+    if ($VkLine.Groups[1].Value.Trim() -ne $BifrostVk) {
+      $EnvContent = $EnvContent -replace '(?m)^BIFROST_VK=.*$', "BIFROST_VK=$BifrostVk"
+      Set-Content -Path $EnvFile -Value $EnvContent -Encoding utf8 -NoNewline
+      Write-Host "  Updated BIFROST_VK in $EnvFile"
+    }
+  } else {
+    Add-Content -Path $EnvFile -Value "BIFROST_VK=$BifrostVk" -Encoding utf8
+    Write-Host "  Added BIFROST_VK to $EnvFile"
+  }
+
+  if (Test-Path $ConfigFile) {
+    $ConfigContent = Get-Content $ConfigFile -Raw
+    $UpdatedConfig = $ConfigContent -replace 'api_key: "sk-bf-[^"]*"', "api_key: `"$BifrostVk`""
+    $UpdatedConfig = $UpdatedConfig -replace 'x-bf-vk: "[^"]*"', "x-bf-vk: `"$BifrostVk`""
+    if ($UpdatedConfig -ne $ConfigContent) {
+      Set-Content -Path $ConfigFile -Value $UpdatedConfig -Encoding utf8 -NoNewline
+      Write-Host "  Updated BIFROST_VK in $ConfigFile"
+    }
+  }
 }
 
 #==============================================================================
@@ -524,6 +568,7 @@ for ($i = 1; $i -le 30; $i++) {
 
 if (-not $Ready) {
   Write-Host "Warning: goose did not become ready within 60 seconds." -ForegroundColor Yellow
+  Write-Host "  Check the goose log at $LogPath"
 }
 
 #==============================================================================

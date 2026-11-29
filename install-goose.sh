@@ -13,6 +13,7 @@ WorkingDir="${HOME}/.local/share/goose"
 ConfigDir="${HOME}/.config/goose"
 ConfigFile="${ConfigDir}/config.yaml"
 LogPath="${HOME}/.local/state/goose/goose.log"
+EnvFile="${WorkingDir}/service.env"
 SystemDeployment=false
 SYSTEM_DEPLOYMENT=false
 
@@ -111,10 +112,11 @@ done
 # ---------------------------------------------------------------------------
 if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
   SYSTEM_DEPLOYMENT=true
-  WorkingDir="/srv/goose/.local/share/goose"
+  WorkingDir="/var/local/goose"
   ConfigDir="/srv/goose/.config/goose"
   ConfigFile="${ConfigDir}/config.yaml"
   LogPath="/var/log/goose.log"
+  EnvFile="${WorkingDir}/service.env"
 fi
 
 # Use sudo only when not already running as root (containers often lack sudo)
@@ -280,8 +282,15 @@ fi
 # (the VK is persisted there by install-bifrost.sh at creation time; reading
 # it avoids the API because the setup-token header stops working once an
 # admin account exists)
+# When invoked via sudo, the invoking user's home is more likely to hold a
+# user-mode bifrost install than root's
+BifrostEnvCandidates="/var/lib/bifrost/service.env ${HOME}/.config/bifrost/service.env"
+if [ -n "${SUDO_USER:-}" ]; then
+  SudoUserHome="$(getent passwd "${SUDO_USER}" 2>/dev/null | cut -d: -f6 || true)"
+  [ -n "${SudoUserHome}" ] && BifrostEnvCandidates="${BifrostEnvCandidates} ${SudoUserHome}/.config/bifrost/service.env"
+fi
 if [ -z "${BIFROST_SETUP_TOKEN:-}" ] || [ -z "${BIFROST_VK:-}" ]; then
-  for BifrostEnvCandidate in /var/lib/bifrost/service.env "${HOME}/.config/bifrost/service.env"; do
+  for BifrostEnvCandidate in ${BifrostEnvCandidates}; do
     if [ -f "${BifrostEnvCandidate}" ]; then
       if [ -z "${BIFROST_SETUP_TOKEN:-}" ]; then
         BIFROST_SETUP_TOKEN="$(grep -E '^BIFROST_SETUP_TOKEN=' "${BifrostEnvCandidate}" | tail -n1 | cut -d= -f2- || true)"
@@ -308,17 +317,17 @@ if command -v curl >/dev/null 2>&1; then
     -H "X-Bifrost-Setup-Token: ${BIFROST_SETUP_TOKEN:-}" 2>/dev/null) || true
 
   if [ -n "${VKResponse}" ]; then
-    # Extract the first virtual key value
-    BIFROST_VK=$(echo "${VKResponse}" | python3 -c "
-import sys, json
-try:
-    data = json.load(sys.stdin)
-    keys = data.get('keys', data if isinstance(data, list) else [])
-    if keys:
-        print(keys[0].get('value', ''))
-except:
-    pass
-" 2>/dev/null) || true
+    # Extract the first virtual key value (jq preferred, grep fallback)
+    if command -v jq >/dev/null 2>&1; then
+      BIFROST_VK=$(printf '%s\n' "${VKResponse}" | jq -r '
+        if type == "array" then .[0].value // empty
+        elif type == "object" then .keys[0].value // empty
+        else empty
+        end
+      ' 2>/dev/null) || true
+    else
+      BIFROST_VK=$(printf '%s\n' "${VKResponse}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//' || true)
+    fi
   fi
 fi
 
@@ -326,6 +335,8 @@ fi
 if [ -z "${BIFROST_VK}" ]; then
   echo "Warning: Could not discover BIFROST_VK from bifrost-http API"
   echo "  Ensure bifrost-http is running and setup is complete"
+  echo "  goose will start, but bifrost inference calls will fail auth until the"
+  echo "  key is set in the goose config (api_key / x-bf-vk) and ${EnvFile}."
   BIFROST_VK="CHANGE_ME"
 fi
 fi
@@ -341,16 +352,12 @@ if command -v curl >/dev/null 2>&1; then
   ModelsResponse=$(curl -s "${LlamaBaseUrl}/v1/models" 2>/dev/null) || true
 
   if [ -n "${ModelsResponse}" ]; then
-    DiscoveredModel=$(echo "${ModelsResponse}" | python3 -c "
-import sys, json
-try:
-    data = json.load(sys.stdin)
-    models = data.get('data', [])
-    if models:
-        print(models[0].get('id', ''))
-except:
-    pass
-" 2>/dev/null) || true
+    # Extract the first model id (jq preferred, grep fallback)
+    if command -v jq >/dev/null 2>&1; then
+      DiscoveredModel=$(printf '%s\n' "${ModelsResponse}" | jq -r '.data[0].id // empty' 2>/dev/null) || true
+    else
+      DiscoveredModel=$(printf '%s\n' "${ModelsResponse}" | grep -o '"id"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//' || true)
+    fi
 
     if [ -n "${DiscoveredModel}" ]; then
       LlamaModel="${DiscoveredModel}"
@@ -364,8 +371,6 @@ echo "Llama model: ${LlamaModel:-NOT_FOUND}"
 # Create service environment file (only if it doesn't exist)
 # ---------------------------------------------------------------------------
 echo "Creating service environment file at ${ConfigDir}/goose.env..."
-
-EnvFile="${ConfigDir}/goose.env"
 
 if [ -f "${EnvFile}" ]; then
   echo "  Service environment file already exists, preserving existing config."
@@ -415,6 +420,27 @@ if [ -f "${EnvFile}" ]; then
   if [ "${LlamaPortSet}" = true ]; then
     sed -i "s|^LLAMA_ARG_PORT=.*|LLAMA_ARG_PORT=${LlamaPort}|" "${EnvFile}"
     echo "  Updated LLAMA_ARG_PORT=${LlamaPort} in ${EnvFile}"
+  fi
+fi
+
+# Sync the discovered virtual key into existing env/config files - bifrost
+# may have regenerated it (e.g. after a DB reset); stale keys cause auth
+# failures between goose and bifrost
+if [ -f "${EnvFile}" ] && [ -n "${BIFROST_VK}" ] && [ "${BIFROST_VK}" != "CHANGE_ME" ]; then
+  if grep -q '^BIFROST_VK=' "${EnvFile}"; then
+    if ! grep -qF "BIFROST_VK=${BIFROST_VK}" "${EnvFile}"; then
+      sed -i "s|^BIFROST_VK=.*|BIFROST_VK=${BIFROST_VK}|" "${EnvFile}"
+      echo "  Updated BIFROST_VK in ${EnvFile}"
+    fi
+  else
+    echo "BIFROST_VK=${BIFROST_VK}" >> "${EnvFile}"
+  fi
+  if [ -f "${ConfigFile}" ]; then
+    if ! grep -qF "api_key: \"${BIFROST_VK}\"" "${ConfigFile}"; then
+      sed -i "s|api_key: \"sk-bf-[^\"]*\"|api_key: \"${BIFROST_VK}\"|" "${ConfigFile}"
+      sed -i "s|x-bf-vk: \"[^\"]*\"|x-bf-vk: \"${BIFROST_VK}\"|" "${ConfigFile}"
+      echo "  Updated BIFROST_VK in ${ConfigFile}"
+    fi
   fi
 fi
 
@@ -651,14 +677,24 @@ fi
 # Wait for goose to be ready
 # ---------------------------------------------------------------------------
 echo "Waiting for goose ACP server to be ready on port ${GoosePort}..."
+GooseReady=false
 for i in $(seq 1 30); do
   if curl -fsS "http://localhost:${GoosePort}/" >/dev/null 2>&1; then
     echo "goose ACP server is ready"
+    GooseReady=true
     break
   fi
   echo "Waiting... (${i}/30)"
   sleep 2
 done
+if [ "${GooseReady}" != true ]; then
+  echo "Warning: goose did not become ready within 60s."
+  if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
+    echo "  Check: journalctl -u ${ServerName} -n 50"
+  else
+    echo "  Check: journalctl --user -u ${ServerName} -n 50"
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # Final status
