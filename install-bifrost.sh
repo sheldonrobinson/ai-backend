@@ -14,7 +14,7 @@ BinaryDir="${PREFIX}/bin"
 BinaryPath="${BinaryDir}/bifrost-http"
 BinaryCliPath="${BinaryDir}/bifrost"
 WorkingDir="${HOME}/.config/bifrost"
-LogPath="${HOME}/.local/state/bifrost/bifrost.log"
+LogPath="${HOME}/.local/state/bifrost/bifrost-http.log"
 EnvFile="${WorkingDir}/service.env"
 RestartMode="always"
 RestartSeconds="10s"
@@ -68,7 +68,7 @@ while [[ $# -gt 0 ]]; do
       BinaryPath="${BinaryDir}/bifrost-http"
       BinaryCliPath="${BinaryDir}/bifrost"
       WorkingDir="${HOME}/.config/bifrost"
-      LogPath="${HOME}/.local/state/bifrost/bifrost.log"
+      LogPath="${HOME}/.local/state/bifrost/bifrost-http.log"
       EnvFile="${WorkingDir}/service.env"
       shift 2
       ;;
@@ -118,8 +118,8 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   BinaryDir="${PREFIX}/bin"
   BinaryPath="${BinaryDir}/bifrost-http"
   BinaryCliPath="${BinaryDir}/bifrost"
-  WorkingDir="/var/lib/bifrost"
-  LogPath="/var/log/bifrost.log"
+  WorkingDir="/var/local/bifrost"
+  LogPath="/var/log/bifrost-http.log"
   EnvFile="${WorkingDir}/service.env"
 fi
 

@@ -43,8 +43,8 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   SYSTEM_DEPLOYMENT=true
   BinaryPath="/usr/local/bin/bifrost-http"
   CLIPath="/usr/local/bin/bifrost"
-  WorkingDir="/var/lib/bifrost"
-  LogPath="/var/log/bifrost/bifrost.log"
+  WorkingDir="/var/local/bifrost"
+  LogPath="/var/log/bifrost.log"
   EnvFile="${WorkingDir}/service.env"
 fi
 
@@ -122,13 +122,14 @@ if [ "${Purge}" = true ]; then
   echo "Purging all data directories..."
 
   if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
+    sudo rm -rf "${WorkingDir}" 2>/dev/null || true
     sudo rm -rf "/var/lib/bifrost" 2>/dev/null || true
-    sudo rm -rf "/var/lib/bifrost-http" 2>/dev/null || true
-    sudo rm -rf "/var/log/bifrost" 2>/dev/null || true
+    sudo rm -rf "/var/local/bifrost" 2>/dev/null || true
     sudo rm -rf "/srv/bifrost" 2>/dev/null || true
     sudo rm -rf "/tmp/bifrost-app" 2>/dev/null || true
     sudo rm -rf "/tmp/bifrost-http" 2>/dev/null || true
   else
+    rm -rf "${WorkingDir}" 2>/dev/null || true
     rm -rf "${HOME}/.config/bifrost" 2>/dev/null || true
     rm -rf "${HOME}/.local/share/bifrost" 2>/dev/null || true
     rm -rf "${HOME}/.local/state/bifrost" 2>/dev/null || true

@@ -72,7 +72,7 @@ if ($IsSystem) {
   $BinaryCliPath = Join-Path $BinaryDir "bifrost.exe"
   $AppDir = "C:\ProgramData\bifrost"
   $WorkingDir = $AppDir
-  $LogPath = Join-Path $AppDir "bifrost.log"
+  $LogPath = Join-Path $AppDir "bifrost-http.log"
   $EnvFile = Join-Path $AppDir "service.env"
   $ConfigStorePath = Join-Path $AppDir "config.db"
   $LogsStorePath = Join-Path $AppDir "logs.db"
@@ -82,7 +82,7 @@ if ($IsSystem) {
   $BinaryCliPath = Join-Path $BinaryDir "bifrost.exe"
   $AppDir = Join-Path $env:APPDATA "bifrost"
   $WorkingDir = $AppDir
-  $LogPath = Join-Path $AppDir "bifrost.log"
+  $LogPath = Join-Path $AppDir "bifrost-http.log"
   $EnvFile = Join-Path $AppDir "service.env"
   $ConfigStorePath = Join-Path $AppDir "config.db"
   $LogsStorePath = Join-Path $AppDir "logs.db"

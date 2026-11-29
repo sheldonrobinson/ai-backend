@@ -39,9 +39,9 @@ done
 # ---------------------------------------------------------------------------
 if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
   SYSTEM_DEPLOYMENT=true
-  WorkingDir="/var/lib/llama"
+  WorkingDir="/var/local/llama"
   BinaryPath="/usr/local/bin/llama"
-  LogPath="/var/log/llama/llama-server.log"
+  LogPath="/var/log/llama-server.log"
 fi
 
 echo "llama-server uninstallation mode: ${SYSTEM_DEPLOYMENT:+system} ${Purge:+purge}"

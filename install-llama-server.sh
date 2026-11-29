@@ -55,7 +55,7 @@ done
 # ---------------------------------------------------------------------------
 if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
   SYSTEM_DEPLOYMENT=true
-  WorkingDir="/var/lib/llama"
+  WorkingDir="/var/local/llama"
   if [ -z "${BinaryPath}" ]; then
     BinaryPath="/usr/local/bin/llama"
   fi

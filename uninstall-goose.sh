@@ -40,10 +40,10 @@ done
 # ---------------------------------------------------------------------------
 if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
   SYSTEM_DEPLOYMENT=true
-  WorkingDir="/srv/goose/.local/share/goose/"
+  WorkingDir="/var/local/goose"
   ConfigDir="/srv/goose/.config/goose"
   BinaryPath="/usr/local/bin/goose"
-  LogPath="/var/log/goose/goose.log"
+  LogPath="/var/log/goose.log"
 fi
 
 echo "goose uninstallation mode: ${SYSTEM_DEPLOYMENT:+system} ${Purge:+purge}"
@@ -105,11 +105,9 @@ echo "Removing directories and configuration..."
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   sudo rm -rf "${WorkingDir}" 2>/dev/null || true
-  sudo rm -rf "${ConfigDir}" 2>/dev/null || true
   sudo rm -f "${LogPath}" 2>/dev/null || true
 else
   rm -rf "${WorkingDir}" 2>/dev/null || true
-  rm -rf "${ConfigDir}" 2>/dev/null || true
   rm -f "${LogPath}" 2>/dev/null || true
 fi
 
@@ -120,14 +118,16 @@ if [ "${Purge}" = true ]; then
   echo "Purging all data directories..."
 
   if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
+    sudo rm -rf "${ConfigDir}" 2>/dev/null || true
     sudo rm -rf "/var/lib/goose" 2>/dev/null || true
+    sudo rm -rf "/var/local/goose" 2>/dev/null || true
     sudo rm -rf "/srv/goose" 2>/dev/null || true
     sudo rm -rf "/etc/goose" 2>/dev/null || true
-    sudo rm -rf "/var/log/goose" 2>/dev/null || true
   else
+    rm -rf "${ConfigDir}" 2>/dev/null || true
     rm -rf "${HOME}/.local/share/goose" 2>/dev/null || true
     rm -rf "${HOME}/.config/goose" 2>/dev/null || true
-    rm -rf "${HOME}/.local/state/goose" 2>/dev/null || true
+    rm -rf "${HOME}/.local/state/goose" 2>/dev/null || true  
   fi
 fi
 
