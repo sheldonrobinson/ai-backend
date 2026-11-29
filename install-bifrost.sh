@@ -494,7 +494,7 @@ fi
 # no longer authorizes management calls - skip reconfiguration entirely.
 AuthEnabled=""
 if command -v curl >/dev/null 2>&1; then
-  AuthEnabled=$(curl -s --max-time 10 "${BifrostApiUrl}/api/session/is-auth-enabled" 2>/dev/null | grep -o 'true' | head -n1 || true)
+  AuthEnabled=$(curl -s --max-time 10 "${BifrostApiUrl}/api/session/is-auth-enabled" 2>/dev/null | grep -o '"is_auth_enabled"[[:space:]]*:[[:space:]]*true' | head -n1 || true)
 fi
 
 if [ "${AuthEnabled}" = "true" ]; then
@@ -543,8 +543,17 @@ EOF
     -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
     -H "Content-Type: application/json" >/dev/null 2>&1 || true
 
-  # 3. Create a virtual key (the server generates the value)
-  echo "Creating virtual key..."
+  # 3. Virtual key: reuse an existing one (avoid duplicates on re-runs);
+  #    the server generates the value
+  echo "Configuring virtual key..."
+  VK_VALUE=""
+  VKsResponse=$(curl -s "${BifrostApiUrl}/api/governance/virtual-keys" \
+    -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" 2>/dev/null) || true
+  VK_VALUE=$(echo "${VKsResponse}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//')
+  if [ -n "${VK_VALUE}" ]; then
+    echo "  Existing virtual key found; reusing it."
+  fi
+  if [ -z "${VK_VALUE}" ]; then
   VkPayload='{"name": "llama-server-vk", "is_active": true, "allow_all_providers": true}'
   VkResponse=$(curl -s -w "\n%{http_code}" -X POST "${BifrostApiUrl}/api/governance/virtual-keys" \
     -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
@@ -563,8 +572,9 @@ EOF
       VK_VALUE=$(echo "${VkBody}" | grep -o '"value"[: ]*"[^"]*"' | head -n1 | sed 's/.*: *"//; s/"$//')
     fi
   fi
+  fi
   if [ -n "${VK_VALUE}" ]; then
-    echo "  Virtual key created: ${VK_VALUE}"
+    echo "  Virtual key configured: ${VK_VALUE}"
     # Persist for the goose installer (it reads this env file)
     if [ -f "${EnvFile}" ]; then
       if grep -q '^BIFROST_VK=' "${EnvFile}"; then

@@ -420,7 +420,7 @@ function Test-BifrostApiExists {
 $AuthEnabled = $false
 try {
   $AuthJson = (Invoke-WebRequest -Uri "$BifrostUrl/api/session/is-auth-enabled" -UseBasicParsing -ErrorAction Stop).Content | ConvertFrom-Json -ErrorAction Stop
-  if ($AuthJson -eq $true -or $AuthJson.enabled -or $AuthJson.is_enabled -or $AuthJson.auth_enabled) { $AuthEnabled = $true }
+  if ($AuthJson.is_auth_enabled -eq $true) { $AuthEnabled = $true }
 } catch { }
 if ($AuthEnabled) {
   Write-Host "Dashboard auth is already enabled (admin account exists); skipping provider/virtual-key/admin setup." -ForegroundColor Yellow
@@ -455,7 +455,20 @@ try {
   Write-Host "  Model catalog refresh requested."
 } catch { }
 
-# 3. Create a virtual key (the server generates the value)
+# 3. Virtual key: reuse an existing one (avoid duplicates on re-runs);
+#    the server generates the value
+$VkValue = ""
+try {
+  $VksResult = Invoke-BifrostApi -Method "GET" -Endpoint "/api/governance/virtual-keys"
+  if ($VksResult.StatusCode -eq 200 -and $VksResult.Body) {
+    $ExistingKeys = $VksResult.Body.keys
+    if ($ExistingKeys -and $ExistingKeys.Count -gt 0 -and $ExistingKeys[0].value) {
+      $VkValue = $ExistingKeys[0].value
+      Write-Host "  Existing virtual key found; reusing it."
+    }
+  }
+} catch { }
+if (-not $VkValue) {
 $VkPayload = @{
     "name" = "llama-server-vk"
     "is_active" = $true
@@ -473,6 +486,7 @@ if ($VkResult.StatusCode -in @(200, 201, 204)) {
 } else {
   Write-Host "  Virtual key creation returned HTTP $($VkResult.StatusCode)" -ForegroundColor Yellow
   Write-Host "  Response: $($VkResult.Raw)"
+}
 }
 if ($VkValue) {
   Write-Host "  Virtual key: $VkValue"
