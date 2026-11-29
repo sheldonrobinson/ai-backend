@@ -18,7 +18,6 @@ LogPath="${HOME}/.local/state/bifrost/bifrost.log"
 EnvFile="${WorkingDir}/service.env"
 RestartMode="always"
 RestartSeconds="10s"
-TemplateDir="/resources/inference-serving/localai-services/bifrost"
 
 # Bind host: local binds 127.0.0.1, network binds 0.0.0.0
 HostMode="local"
@@ -120,7 +119,7 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   BinaryPath="${BinaryDir}/bifrost-http"
   BinaryCliPath="${BinaryDir}/bifrost"
   WorkingDir="/var/lib/bifrost"
-  LogPath="/var/log/bifrost/bifrost.log"
+  LogPath="/var/log/bifrost.log"
   EnvFile="${WorkingDir}/service.env"
 fi
 
@@ -253,7 +252,7 @@ BIFROST_HOST=${BindHost}
 BIFROST_PORT=8080
 BIFROST_SETUP_TOKEN=${BIFROST_SETUP_TOKEN}
 BIFROST_ADMIN_USERNAME="bifrost"
-BIFROST_ADMIN_PASSWORD="ChangeMe"
+BIFROST_ADMIN_PASSWORD="1Password@Me"
 LLAMA_ARG_HOST=${LlamaHost}
 LLAMA_ARG_PORT=${LlamaPort}
 LOG_LEVEL=info
@@ -262,7 +261,7 @@ HTTP_BINARY_PATH=${BinaryPath}
 WORKING_DIR=${WorkingDir}
 LOG_PATH=${LogPath}
 GOVERNANCE_ADMIN_USERNAME="bifrost"
-GOVERNANCE_ADMIN_PASSWORD="ChangeMe"
+GOVERNANCE_ADMIN_PASSWORD="1Password@Me"
 GOVERNANCE_CHANGE_ON_LOGON=true
 EOF
 fi
@@ -317,37 +316,10 @@ fi
 echo "Creating service file at ${ServiceFile}"
 mkdir -p "$(dirname "${ServiceFile}")"
 
-if [ ! -f "${ServiceFile}" ] && [ -f "${TemplateDir}/service.template" ]; then
-  cp "${TemplateDir}/service.template" "${ServiceFile}.tmp"
-
-  # Build sed replacements
-  sed_cmd="s|__SERVICE_NAME__|${ServerName}|g"
-  sed_cmd="${sed_cmd}; s|__WORKING_DIR__|${WorkingDir}|g"
-  sed_cmd="${sed_cmd}; s|__LOG_PATH__|${LogPath}|g"
-  sed_cmd="${sed_cmd}; s|__ENV_FILE__|${EnvFile}|g"
-
-  if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-    sed_cmd="${sed_cmd}; s|USER=__SERVICE_USER__|User=${ServiceUser}|g"
-    sed_cmd="${sed_cmd}; s|GROUP=__SERVICE_GROUP__|Group=${ServiceGroup}|g"
-    sed_cmd="${sed_cmd}; s|__RESTART_MODE__|${RestartMode}|g"
-    sed_cmd="${sed_cmd}; s|__RESTART_SECONDS__|${RestartSeconds}|g"
-    sed_cmd="${sed_cmd}; s|ExecStart=__BINARY_PATH__ __ARGS__|ExecStart=${ExecStartCmd}|g"
-  else
-    sed_cmd="${sed_cmd}; /USER=__SERVICE_USER__/d"
-    sed_cmd="${sed_cmd}; /GROUP=__SERVICE_GROUP__/d"
-    sed_cmd="${sed_cmd}; s|__RESTART_MODE__|${RestartMode}|g"
-    sed_cmd="${sed_cmd}; s|__RESTART_SECONDS__|${RestartSeconds}|g"
-    sed_cmd="${sed_cmd}; s|ExecStart=__BINARY_PATH__ __ARGS__|ExecStart=${ExecStartCmd}|g"
-    sed_cmd="${sed_cmd}; s|WantedBy=multi-user.target|WantedBy=default.target|g"
-  fi
-
-  sed -e "${sed_cmd}" "${ServiceFile}.tmp" > "${ServiceFile}"
-  rm -f "${ServiceFile}.tmp"
-else
-  # Create basic service file from scratch (only if it doesn't exist)
-  if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
-    if [ ! -f "${ServiceFile}" ]; then
-      ${SUDO} tee "${ServiceFile}" > /dev/null << EOF
+# Create basic service file from scratch (only if it doesn't exist)
+if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
+  if [ ! -f "${ServiceFile}" ]; then
+    ${SUDO} tee "${ServiceFile}" > /dev/null << EOF
 [Unit]
 Description=${ServerName}
 After=network.target
@@ -368,10 +340,10 @@ ReadWritePaths=${WorkingDir} ${LogPath}
 [Install]
 WantedBy=multi-user.target
 EOF
-    fi
-  else
-    if [ ! -f "${ServiceFile}" ]; then
-      tee "${ServiceFile}" > /dev/null << EOF
+  fi
+else
+  if [ ! -f "${ServiceFile}" ]; then
+    tee "${ServiceFile}" > /dev/null << EOF
 [Unit]
 Description=${ServerName}
 After=network.target
@@ -390,9 +362,9 @@ ReadWritePaths=${WorkingDir} ${LogPath}
 [Install]
 WantedBy=default.target
 EOF
-    fi
   fi
 fi
+
 
 # ---------------------------------------------------------------------------
 # Create logrotate configuration (only if it doesn't exist)
@@ -403,13 +375,6 @@ LOGROTATE_FILE="/etc/logrotate.d/${ServerName}"
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   if [ ! -f "${LOGROTATE_FILE}" ]; then
-    if [ -f "${TemplateDir}/logrotate.template" ]; then
-      ${SUDO} cp "${TemplateDir}/logrotate.template" "${LOGROTATE_FILE}"
-      ${SUDO} sed -i "s|__LOG_PATH__|${LogPath}|g" "${LOGROTATE_FILE}"
-      ${SUDO} sed -i "s|__SERVICE_NAME__|${ServerName}|g" "${LOGROTATE_FILE}"
-      ${SUDO} sed -i "s|__SERVICE_USER__|${ServiceUser}|g" "${LOGROTATE_FILE}"
-      ${SUDO} sed -i "s|__SERVICE_GROUP__|${ServiceGroup}|g" "${LOGROTATE_FILE}"
-    else
       ${SUDO} tee "${LOGROTATE_FILE}" > /dev/null << EOF
 ${LogPath} {
     daily
@@ -426,7 +391,6 @@ ${LogPath} {
     endscript
 }
 EOF
-    fi
   else
     echo "  Logrotate config already exists, skipping."
   fi
@@ -512,8 +476,40 @@ done
 # ---------------------------------------------------------------------------
 SETUP_TOKEN="${BIFROST_SETUP_TOKEN}"
 BifrostApiUrl="http://127.0.0.1:${BifrostPort}"
+ADMIN_USERNAME="bifrost"
+ADMIN_PASSWORD=""
 
+# Load a previously provisioned admin password from the env file (stored
+# quoted); ignore the placeholder default since it fails bifrost's password
+# policy (>=12 chars, one number, one special character)
+if [ -f "${EnvFile}" ]; then
+  ADMIN_PASSWORD="$(grep -E '^BIFROST_ADMIN_PASSWORD=' "${EnvFile}" | tail -n1 | cut -d= -f2- | tr -d '"' || true)"
+  case "${ADMIN_PASSWORD}" in
+    ChangeMe) ADMIN_PASSWORD="" ;;
+  esac
+  [ ${#ADMIN_PASSWORD} -ge 12 ] || ADMIN_PASSWORD=""
+fi
+
+# If dashboard auth is already active (admin exists), the setup-token header
+# no longer authorizes management calls - skip reconfiguration entirely.
+AuthEnabled=""
 if command -v curl >/dev/null 2>&1; then
+  AuthEnabled=$(curl -s --max-time 10 "${BifrostApiUrl}/api/session/is-auth-enabled" 2>/dev/null | grep -o 'true' | head -n1 || true)
+fi
+
+if [ "${AuthEnabled}" = "true" ]; then
+  echo "Dashboard auth is already enabled (admin account exists); skipping provider/virtual-key/admin setup."
+elif command -v curl >/dev/null 2>&1; then
+  # Generate a strong admin password if none was provisioned yet
+  if [ -z "${ADMIN_PASSWORD}" ]; then
+    if command -v openssl >/dev/null 2>&1; then
+      ADMIN_PASSWORD="Bf!$(openssl rand -hex 10)"
+    else
+      ADMIN_PASSWORD="Bf!$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)"
+    fi
+    echo "Generated admin password (>=12 chars, number, special character)."
+  fi
+
   # 1. Register llama-server as a keyless custom OpenAI-compatible provider
   echo "Registering llama-server as a provider..."
   ProviderPayload=$(cat << EOF
@@ -581,19 +577,12 @@ EOF
   else
     echo "  Warning: could not obtain virtual key value from response: ${VkBody}"
   fi
-else
-  echo "curl not available. Skipping provider/virtual-key registration."
-fi
-
-# ---------------------------------------------------------------------------
-# Complete setup via PUT /api/config (creates the admin account; done LAST -
-# once the admin exists, dashboard auth activates and the setup-token header
-# no longer authorizes management calls)
-# ---------------------------------------------------------------------------
-ADMIN_USERNAME="bifrost"
-ADMIN_PASSWORD="ChangeMe"
-
-echo "Creating admin account via PUT /api/config..."
+  # ---------------------------------------------------------------------------
+  # Complete setup via PUT /api/config (creates the admin account; done LAST -
+  # once the admin exists, dashboard auth activates and the setup-token header
+  # no longer authorizes management calls)
+  # ---------------------------------------------------------------------------
+  echo "Creating admin account via PUT /api/config..."
 
 CONFIG_PAYLOAD=$(cat << EOF
 {
@@ -611,7 +600,6 @@ CONFIG_PAYLOAD=$(cat << EOF
 EOF
 )
 
-if command -v curl >/dev/null 2>&1; then
   SetupResponse=$(curl -s -w "\n%{http_code}" -X PUT "${BifrostApiUrl}/api/config" \
     -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
     -H "Content-Type: application/json" \
@@ -629,7 +617,17 @@ if command -v curl >/dev/null 2>&1; then
     echo "Warning: Setup call returned HTTP ${SetupHttpCode}. You may need to complete setup manually."
   fi
 else
-  echo "curl not available. Manual setup required."
+  echo "curl not available. Skipping provider/virtual-key/admin setup."
+fi
+
+# Persist the admin password to the env file for the record (and re-runs)
+if [ -n "${ADMIN_PASSWORD}" ] && [ -f "${EnvFile}" ]; then
+  if grep -q '^BIFROST_ADMIN_PASSWORD=' "${EnvFile}"; then
+    sed -i "s|^BIFROST_ADMIN_PASSWORD=.*|BIFROST_ADMIN_PASSWORD=\"${ADMIN_PASSWORD}\"|" "${EnvFile}"
+  else
+    echo "BIFROST_ADMIN_PASSWORD=\"${ADMIN_PASSWORD}\"" >> "${EnvFile}"
+  fi
+  echo "Admin password persisted to ${EnvFile}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -647,13 +645,13 @@ echo "  Env File:        ${EnvFile}"
 echo "  Service File:    ${ServiceFile}"
 echo "  Setup Token:     ${BIFROST_SETUP_TOKEN}"
 echo "  Admin User:      bifrost"
-echo "  Admin Password:  ChangeMe"
+echo "  Admin Password:  *******"
 echo ""
 echo "To complete setup manually (if not done above):"
 echo "  curl -X PUT http://127.0.0.1:${BifrostPort}/api/config \\"
 echo "    -H \"X-Bifrost-Setup-Token: ${BIFROST_SETUP_TOKEN}\" \\"
 echo "    -H \"Content-Type: application/json\" \\"
-echo "    -d '{\"client_config\": {\"enforce_auth_on_inference\": true, \"log_retention_days\": 365}, \"auth_config\": {\"setup_token\": \"${BIFROST_SETUP_TOKEN}\", \"admin_username\": \"bifrost\", \"admin_password\": \"ChangeMe\", \"is_enabled\": true}}'"
+echo "    -d '{\"client_config\": {\"enforce_auth_on_inference\": true, \"log_retention_days\": 365}, \"auth_config\": {\"setup_token\": \"${BIFROST_SETUP_TOKEN}\", \"admin_username\": \"bifrost\", \"admin_password\": \"${ADMIN_PASSWORD}\", \"is_enabled\": true}}'"
 echo ""
 if command -v systemctl >/dev/null 2>&1; then
   echo "Service status:"

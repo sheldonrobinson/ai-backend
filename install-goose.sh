@@ -114,7 +114,7 @@ if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER
   WorkingDir="/srv/goose/.local/share/goose"
   ConfigDir="/srv/goose/.config/goose"
   ConfigFile="${ConfigDir}/config.yaml"
-  LogPath="/var/log/goose/goose.log"
+  LogPath="/var/log/goose.log"
 fi
 
 # Use sudo only when not already running as root (containers often lack sudo)
@@ -266,7 +266,11 @@ echo "Goose binary found at ${BinaryPath}"
 # ---------------------------------------------------------------------------
 mkdir -p "${WorkingDir}"
 mkdir -p "${ConfigDir}"
-mkdir -p "$(dirname "${LogPath}")"
+LogDir=$(dirname "${LogPath}")
+if [ ! -d "$LogDir" ]; then
+    echo "Creating $LogDir ..."
+    mkdir -p "$(dirname "${LogPath}")"
+fi
 
 # ---------------------------------------------------------------------------
 # Discover bifrost virtual key and llama-server model dynamically

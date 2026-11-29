@@ -50,7 +50,7 @@ $ErrorActionPreference = "Stop"
 $ServerName = "bifrost-http"
 $ServiceUser = "bifrost"
 $ServiceGroup = "bifrost"
-$DefaultAdminPassword = "ChangeMe"
+$DefaultAdminPassword = "1Password@Me"
 $BifrostPort = 8080
 # Resolve bind host from host mode: local binds 127.0.0.1, network binds 0.0.0.0
 $BifrostHost = if ($HostMode -eq "network") { "0.0.0.0" } else { "127.0.0.1" }
@@ -415,6 +415,18 @@ function Test-BifrostApiExists {
 # admin exists, that header stops working (a login session is required).
 # Endpoints/payloads verified against bifrost v2.6.0 (maximhq/bifrost).
 #==============================================================================
+# If dashboard auth is already active (admin account exists), the setup-token
+# header no longer authorizes management calls - skip reconfiguration entirely.
+$AuthEnabled = $false
+try {
+  $AuthJson = (Invoke-WebRequest -Uri "$BifrostUrl/api/session/is-auth-enabled" -UseBasicParsing -ErrorAction Stop).Content | ConvertFrom-Json -ErrorAction Stop
+  if ($AuthJson -eq $true -or $AuthJson.enabled -or $AuthJson.is_enabled -or $AuthJson.auth_enabled) { $AuthEnabled = $true }
+} catch { }
+if ($AuthEnabled) {
+  Write-Host "Dashboard auth is already enabled (admin account exists); skipping provider/virtual-key/admin setup." -ForegroundColor Yellow
+  Write-Host "Bifrost service installation complete!" -ForegroundColor Green
+  return
+}
 Write-Host "Registering llama-server as a provider in bifrost-http via API..."
 
 # 1. Register llama-server as a keyless custom OpenAI-compatible provider
@@ -488,6 +500,20 @@ Write-Host "Creating admin account via PUT /api/config..."
 $AdminUsername = "bifrost"
 $AdminPassword = $DefaultAdminPassword
 
+# Prefer a previously provisioned admin password from the env file
+try {
+  if (Test-Path $EnvFile) {
+    $EnvContent = Get-Content $EnvFile -Raw
+    $PwMatch = [regex]::Match($EnvContent, '(?m)^BIFROST_ADMIN_PASSWORD="?([^"\r\n]*)"?')
+    if ($PwMatch.Success -and $PwMatch.Groups[1].Value -and $PwMatch.Groups[1].Value -ne "ChangeMe" -and $PwMatch.Groups[1].Value.Length -ge 12) {
+      $AdminPassword = $PwMatch.Groups[1].Value
+    }
+  }
+} catch { }
+
+$AdminUsername = "bifrost"
+$AdminPassword = $DefaultAdminPassword
+
 $ConfigPayload = @{
     "client_config" = @{
         "enforce_auth_on_inference" = $true
@@ -504,6 +530,16 @@ $ConfigPayload = @{
 $SetupResult = Invoke-BifrostApi -Method "PUT" -Endpoint "/api/config" -Payload $ConfigPayload
 if ($SetupResult.StatusCode -in @(200, 201, 204)) {
   Write-Host "  Bifrost setup completed successfully (admin account created)!" -ForegroundColor Green
+  if ($AdminPassword -and (Test-Path $EnvFile)) {
+    $EnvContent = Get-Content $EnvFile -Raw
+    if ($EnvContent -match '(?m)^BIFROST_ADMIN_PASSWORD=.*$') {
+      $EnvContent = $EnvContent -replace '(?m)^BIFROST_ADMIN_PASSWORD=.*$', "BIFROST_ADMIN_PASSWORD=`"`$AdminPassword`""
+    } else {
+      $EnvContent = $EnvContent.TrimEnd("`r", "`n") + "`r`nBIFROST_ADMIN_PASSWORD=`"`$AdminPassword`"`r`n"
+    }
+    Set-Content -Path $EnvFile -Value $EnvContent -Encoding utf8 -NoNewline
+    Write-Host "  Admin password persisted to $EnvFile" -ForegroundColor Green
+  }
 } else {
   Write-Host "  Warning: Setup call returned HTTP $($SetupResult.StatusCode). You may need to complete setup manually." -ForegroundColor Yellow
   Write-Host "  Response: $($SetupResult.Raw)"
@@ -526,7 +562,7 @@ Write-Host "  Log Path:        $LogPath"
 Write-Host "  Env File:        $EnvFile"
 Write-Host "  Setup Token:     $BifrostSetupToken"
 Write-Host "  Admin User:      $AdminUsername"
-Write-Host "  Admin Password:  $DefaultAdminPassword"
+Write-Host "  Admin Password:  $AdminPassword"
 Write-Host "  Virtual Key:     $VkValue"
 Write-Host ""
 Write-Host "To complete setup manually (if not done above):"
@@ -538,7 +574,7 @@ $setupBody = @{
     auth_config = @{
         setup_token = $BifrostSetupToken
         admin_username = "bifrost"
-        admin_password = $DefaultAdminPassword
+        admin_password = $AdminPassword
         is_enabled = $true
     }
 } | ConvertTo-Json -Depth 10
