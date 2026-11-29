@@ -8,6 +8,7 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 SystemDeployment=false
 Purge=false
+SharedGroup="ai-users"
 
 # ---------------------------------------------------------------------------
 # Parse command line arguments
@@ -43,6 +44,18 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Match the individual uninstallers: root and sudo imply system deployment.
+if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
+  SystemDeployment=true
+fi
+
+# Use sudo only when not already running as root (containers often lack sudo)
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=""
+else
+  SUDO="sudo"
+fi
 
 # ---------------------------------------------------------------------------
 # Resolve script directory for sibling scripts
@@ -151,6 +164,17 @@ bash "${SCRIPT_DIR}/uninstall-llama-server.sh" ${LlamaArgs}
 
 echo ""
 echo "=== Step 3 Complete: llama-server uninstalled ==="
+
+# ---------------------------------------------------------------------------
+# Remove the shared AI service group after all service accounts are removed
+# ---------------------------------------------------------------------------
+if [ "${SystemDeployment}" = true ] && getent group "${SharedGroup}" >/dev/null 2>&1; then
+  echo ""
+  echo "Removing shared group ${SharedGroup}..."
+  if ! ${SUDO} groupdel "${SharedGroup}"; then
+    echo "Warning: Could not remove shared group ${SharedGroup}." >&2
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # Final summary
