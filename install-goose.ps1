@@ -344,6 +344,30 @@ try {
 
 Write-Host "Llama model: $LlamaModel"
 
+# Configure ACP authentication, preserving the existing secret on reruns.
+$GooseServerSecretKey = ""
+$GooseSecretGenerated = $false
+if (Test-Path $EnvFile) {
+  $SecretMatch = Select-String -Path $EnvFile -Pattern '^GOOSE_SERVER__SECRET_KEY=(.*)$' | Select-Object -Last 1
+  if ($SecretMatch) {
+    $GooseServerSecretKey = $SecretMatch.Matches[0].Groups[1].Value.Trim()
+  }
+}
+if ([string]::IsNullOrWhiteSpace($GooseServerSecretKey)) {
+  $SecretBytes = New-Object byte[] 32
+  $Random = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try {
+    $Random.GetBytes($SecretBytes)
+  } finally {
+    $Random.Dispose()
+  }
+  $GooseServerSecretKey = "sk-goi-" + (($SecretBytes | ForEach-Object { $_.ToString("x2") }) -join "")
+  $GooseSecretGenerated = $true
+  Write-Host "Generated GOOSE_SERVER__SECRET_KEY for ACP authentication."
+} else {
+  Write-Host "Reusing GOOSE_SERVER__SECRET_KEY from the existing service environment."
+}
+
 #==============================================================================
 # Create service environment file (only if it doesn't exist)
 #==============================================================================
@@ -362,6 +386,7 @@ GOOSE_PATH_ROOT=$WorkingDir
 GOOSE_WORKING_DIR=$WorkingDir
 GOOSE_CONFIG_DIR=$ConfigDir
 GOOSE_LOG_PATH=$LogPath
+GOOSE_SERVER__SECRET_KEY=$GooseServerSecretKey
 BIFROST_HOST=$BifrostHost
 BIFROST_PORT=$BifrostPort
 BIFROST_VK=$BifrostVk
@@ -369,6 +394,18 @@ LLAMA_ARG_HOST=$LlamaHost
 LLAMA_ARG_PORT=$LlamaPort
 LOG_LEVEL=info
 "@ | Out-File -FilePath $EnvFile -Encoding utf8
+}
+
+# Add the secret to installations created before ACP authentication was
+# configured, and replace an empty placeholder if one was present.
+if ($GooseSecretGenerated) {
+  $EnvContent = Get-Content $EnvFile -Raw
+  if ($EnvContent -match '(?m)^GOOSE_SERVER__SECRET_KEY=.*$') {
+    $EnvContent = $EnvContent -replace '(?m)^GOOSE_SERVER__SECRET_KEY=.*$', "GOOSE_SERVER__SECRET_KEY=$GooseServerSecretKey"
+    Set-Content -Path $EnvFile -Value $EnvContent -Encoding utf8 -NoNewline
+  } else {
+    Add-Content -Path $EnvFile -Value "GOOSE_SERVER__SECRET_KEY=$GooseServerSecretKey" -Encoding utf8
+  }
 }
 
 # If endpoint options were explicitly passed, apply them to an
@@ -520,7 +557,7 @@ if ($NssmPath) {
   
   # Create service
   $GooseArgsStr = if ($GooseArgs) { " $GooseArgs" } else { "" }
-  & $NssmPath install $ServerName $BinaryPath "serve --dangerously-unauthenticated --host $GooseBindHost --port $GoosePort$GooseArgsStr"
+  & $NssmPath install $ServerName $BinaryPath "serve --host $GooseBindHost --port $GoosePort$GooseArgsStr"
   & $NssmPath set $ServerName DisplayName "goose ACP Server"
   & $NssmPath set $ServerName Description "Goose AI Agent ACP server"
   & $NssmPath set $ServerName Start SERVICE_AUTO_START
@@ -532,7 +569,7 @@ if ($NssmPath) {
   & $NssmPath set $ServerName RotateOnline 1
   
   # Set environment variables
-  $EnvExtra = "GOOSE_PORT=$GoosePort;GOOSE_HOST=$GooseBindHost;GOOSE_PATH_ROOT=$WorkingDir;BIFROST_HOST=$BifrostHost;BIFROST_PORT=$BifrostPort;BIFROST_VK=$BifrostVk;LLAMA_ARG_HOST=$LlamaHost;LLAMA_ARG_PORT=$LlamaPort;LOG_LEVEL=info"
+  $EnvExtra = "GOOSE_SERVER__SECRET_KEY=$GooseServerSecretKey;GOOSE_PORT=$GoosePort;GOOSE_HOST=$GooseBindHost;GOOSE_PATH_ROOT=$WorkingDir;BIFROST_HOST=$BifrostHost;BIFROST_PORT=$BifrostPort;BIFROST_VK=$BifrostVk;LLAMA_ARG_HOST=$LlamaHost;LLAMA_ARG_PORT=$LlamaPort;LOG_LEVEL=info"
   & $NssmPath set $ServerName EnvExtra $EnvExtra
   
   # Start the service
@@ -544,9 +581,7 @@ if ($NssmPath) {
   }
 } else {
   Write-Host "  NSSM not available. Service not created automatically." -ForegroundColor Yellow
-  Write-Host "  To create the service manually, install NSSM (winget install nssm) and run:"
-  Write-Host "    nssm install $ServerName `"$BinaryPath`" serve --dangerously-unauthenticated --host $GooseBindHost --port $GoosePort"
-  Write-Host "    nssm start $ServerName"
+  Write-Host "  Install NSSM (winget install nssm), then rerun this installer to create the service."
 }
 
 #==============================================================================
@@ -585,6 +620,7 @@ Write-Host "  Config File:  $ConfigFile"
 Write-Host "  Env File:     $EnvFile"
 Write-Host "  Log Path:     $LogPath"
 Write-Host "  Goose Port:   $GoosePort"
+Write-Host "  GOOSE_SERVER__SECRET_KEY: $GooseServerSecretKey"
 Write-Host "  Bifrost Port: $BifrostPort"
 Write-Host "  Llama Port:   $LlamaPort"
 Write-Host "  BIFROST_VK:   $BifrostVk"
@@ -598,7 +634,8 @@ Write-Host "MCP servers configured:"
 Write-Host "  - bifrost-mcp: http://${BifrostHost}:$BifrostPort/mcp (Gateway mode)"
 Write-Host ""
 Write-Host "To start manually:"
-Write-Host "  & `"$BinaryPath`" serve --dangerously-unauthenticated --host $GooseBindHost --port $GoosePort"
+Write-Host "  `$env:GOOSE_SERVER__SECRET_KEY = (Get-Content '$EnvFile' | Select-String '^GOOSE_SERVER__SECRET_KEY=(.*)$').Matches.Groups[1].Value"
+Write-Host "  & `"$BinaryPath`" serve --host $GooseBindHost --port $GoosePort"
 Write-Host ""
 Write-Host "Service status:"
 Write-Host "  Get-Service -Name $ServerName -ErrorAction SilentlyContinue"

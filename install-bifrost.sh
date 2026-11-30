@@ -555,7 +555,7 @@ elif command -v curl >/dev/null 2>&1; then
 {
   "provider": "llama-server",
   "network_config": {
-    "base_url": "http://${LlamaHost}:${LlamaPort}/v1",
+    "base_url": "http://${LlamaHost}:${LlamaPort}",
     "allow_private_network": true
   },
   "custom_provider_config": {

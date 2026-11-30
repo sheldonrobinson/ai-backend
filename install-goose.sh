@@ -413,6 +413,25 @@ fi
 
 echo "Llama model: ${LlamaModel:-NOT_FOUND}"
 
+# Configure ACP authentication. Reuse the existing secret on reruns so clients
+# do not need to be reconfigured after an installer upgrade.
+GOOSE_SERVER__SECRET_KEY=""
+GooseSecretGenerated=false
+if [ -f "${EnvFile}" ]; then
+  GOOSE_SERVER__SECRET_KEY="$(grep -E '^GOOSE_SERVER__SECRET_KEY=' "${EnvFile}" | tail -n1 | cut -d= -f2- || true)"
+fi
+if [ -z "${GOOSE_SERVER__SECRET_KEY}" ]; then
+  if command -v openssl >/dev/null 2>&1; then
+    GOOSE_SERVER__SECRET_KEY="sk-goi-$(openssl rand -hex 32)"
+  else
+    GOOSE_SERVER__SECRET_KEY="sk-goi-$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  fi
+  GooseSecretGenerated=true
+  echo "Generated GOOSE_SERVER__SECRET_KEY for ACP authentication."
+else
+  echo "Reusing GOOSE_SERVER__SECRET_KEY from the existing service environment."
+fi
+
 # ---------------------------------------------------------------------------
 # Create service environment file (only if it doesn't exist)
 # ---------------------------------------------------------------------------
@@ -429,6 +448,7 @@ GOOSE_PORT=${GoosePort}
 GOOSE_HOST=${GooseBindHost}
 GOOSE_WORKING_DIR=${WorkingDir}
 GOOSE_LOG_PATH=${LogPath}
+GOOSE_SERVER__SECRET_KEY=${GOOSE_SERVER__SECRET_KEY}
 BIFROST_HOST=${BifrostHost}
 BIFROST_PORT=${BifrostPort}
 BIFROST_VK=${BIFROST_VK}
@@ -436,6 +456,16 @@ LLAMA_ARG_HOST=${LlamaHost}
 LLAMA_ARG_PORT=${LlamaPort}
 LOG_LEVEL=info
 EOF
+fi
+
+# Add the secret to installations created before ACP authentication was
+# configured, and replace an empty placeholder if one was present.
+if [ "${GooseSecretGenerated}" = true ]; then
+  if grep -q '^GOOSE_SERVER__SECRET_KEY=' "${EnvFile}"; then
+    sed -i "s|^GOOSE_SERVER__SECRET_KEY=.*|GOOSE_SERVER__SECRET_KEY=${GOOSE_SERVER__SECRET_KEY}|" "${EnvFile}"
+  else
+    echo "GOOSE_SERVER__SECRET_KEY=${GOOSE_SERVER__SECRET_KEY}" >> "${EnvFile}"
+  fi
 fi
 
 # Keep the file private while writing; system deployments grant shared read
@@ -575,7 +605,7 @@ mkdir -p "$(dirname "${ServiceFile}")"
 # Goose serve runs ACP server over HTTP and WebSocket
 # Note: systemd expands ${VAR} from the unit's environment (EnvironmentFile
 # provides GOOSE_HOST/GOOSE_PORT); shell-style ${VAR:-default} is not supported.
-ExecStartCmd="bash -c 'source ${EnvFile}; exec ${BinaryPath} serve --dangerously-unauthenticated --host \${GOOSE_HOST} --port \${GOOSE_PORT}${GooseArgs:+ ${GooseArgs}}'"
+ExecStartCmd="bash -c 'source ${EnvFile}; exec ${BinaryPath} serve --host \${GOOSE_HOST} --port \${GOOSE_PORT}${GooseArgs:+ ${GooseArgs}}'"
 
 if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   if [ ! -f "${ServiceFile}" ]; then
@@ -770,6 +800,7 @@ echo "  Service File: ${ServiceFile}"
 echo "  Service User: ${ServiceUser}"
 echo "  Service Group: ${ServiceGroup}"
 echo "  Goose Port:   ${GoosePort}"
+echo "  GOOSE_SERVER__SECRET_KEY: ${GOOSE_SERVER__SECRET_KEY}"
 echo "  Bifrost Port: ${BifrostPort}"
 echo "  Llama Port:   ${LlamaPort}"
 echo "  BIFROST_VK:   ${BIFROST_VK}"
@@ -783,7 +814,7 @@ echo "MCP servers configured:"
 echo "  - bifrost-mcp: http://${BifrostHost}:${BifrostPort}/mcp (Gateway mode)"
 echo ""
 echo "To start manually:"
-echo "  ${BinaryPath} serve --dangerously-unauthenticated --host ${GooseBindHost} --port ${GoosePort}"
+echo "  set -a; source \"${EnvFile}\"; set +a; ${BinaryPath} serve --host ${GooseBindHost} --port ${GoosePort}"
 echo ""
 if command -v systemctl >/dev/null 2>&1; then
   echo "Service status:"

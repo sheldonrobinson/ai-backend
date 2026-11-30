@@ -461,7 +461,7 @@ Write-Host "Registering llama-server as a provider in bifrost-http via API..."
 $ProviderPayload = @{
     "provider" = "llama-server"
     "network_config" = @{
-        "base_url" = "http://${LlamaHost}:$LlamaPort/v1"
+        "base_url" = "http://${LlamaHost}:$LlamaPort"
         "allow_private_network" = $true
     }
     "custom_provider_config" = @{
