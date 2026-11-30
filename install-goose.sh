@@ -11,6 +11,7 @@ ServiceUser="goose"
 ServiceGroup="goose"
 SharedGroup="ai-users"
 WorkingDir="${HOME}/.local/share/goose"
+BinaryPath=""
 ConfigDir="${HOME}/.config/goose"
 ConfigFile="${ConfigDir}/init-config.yaml"
 LogPath="${HOME}/.local/state/goose/goose.log"
@@ -144,18 +145,20 @@ echo "Working dir: ${WorkingDir}"
 # ---------------------------------------------------------------------------
 echo "Detecting goose binary..."
 
-GOOSE_BINARY=""
+GOOSE_BINARY="${BinaryPath}"
 
-# Check for existing goose binary
-if command -v goose >/dev/null 2>&1; then
-  GOOSE_BINARY="$(command -v goose)"
-  echo "Found goose in PATH: ${GOOSE_BINARY}"
-elif [ -x "${HOME}/.local/bin/goose" ]; then
-  GOOSE_BINARY="${HOME}/.local/bin/goose"
-  echo "Found goose at ${HOME}/.local/bin/goose"
-elif [ -x "/usr/local/bin/goose" ]; then
-  GOOSE_BINARY="/usr/local/bin/goose"
-  echo "Found goose at /usr/local/bin/goose"
+# Check for an existing goose binary only when --goose-binary was not provided.
+if [ -z "${GOOSE_BINARY}" ]; then
+  if command -v goose >/dev/null 2>&1; then
+    GOOSE_BINARY="$(command -v goose)"
+    echo "Found goose in PATH: ${GOOSE_BINARY}"
+  elif [ -x "${HOME}/.local/bin/goose" ]; then
+    GOOSE_BINARY="${HOME}/.local/bin/goose"
+    echo "Found goose at ${HOME}/.local/bin/goose"
+  elif [ -x "/usr/local/bin/goose" ]; then
+    GOOSE_BINARY="/usr/local/bin/goose"
+    echo "Found goose at /usr/local/bin/goose"
+  fi
 fi
 
 # If not found, download from GitHub releases
@@ -226,6 +229,13 @@ if [ ! -x "${GOOSE_BINARY}" ]; then
   exit 1
 fi
 
+# A service must not depend on the installer's working directory for a
+# relative --goose-binary path.
+if [ -n "${BinaryPath}" ] && [[ "${GOOSE_BINARY}" != /* ]]; then
+  GOOSE_BINARY="$(cd "$(dirname "${GOOSE_BINARY}")" && pwd -P)/$(basename "${GOOSE_BINARY}")"
+  BinaryPath="${GOOSE_BINARY}"
+fi
+
 echo "Goose binary: ${GOOSE_BINARY}"
 
 # ---------------------------------------------------------------------------
@@ -233,7 +243,10 @@ echo "Goose binary: ${GOOSE_BINARY}"
 # ---------------------------------------------------------------------------
 echo "Installing goose binary..."
 
-if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
+if [ -n "${BinaryPath}" ]; then
+  BinaryPath="${GOOSE_BINARY}"
+  echo "Using provided goose binary at ${BinaryPath}; skipping binary installation."
+elif [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   InstallDir="/usr/local/bin"
   BinaryPath="${InstallDir}/goose"
   echo "Installing goose (superuser) to ${BinaryPath}..."
@@ -555,7 +568,7 @@ After=network.target
 [Service]
 Type=simple
 User=${ServiceUser}
-Group=${ServiceGroup}
+Group=${SharedGroup}
 WorkingDirectory=${WorkingDir}
 EnvironmentFile=${EnvFile}
 ExecStart=${ExecStartCmd}

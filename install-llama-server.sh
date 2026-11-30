@@ -365,7 +365,7 @@ After=network.target
 [Service]
 Type=simple
 User=${ServiceUser}
-Group=${ServiceGroup}
+Group=${SharedGroup}
 WorkingDirectory=${WorkingDir}
 EnvironmentFile=${EnvFile}
 ExecStart=${ExecStartCmd}
