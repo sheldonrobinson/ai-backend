@@ -556,7 +556,7 @@ Write-Host "Waiting for goose ACP server to be ready on port $GoosePort..."
 $Ready = $false
 for ($i = 1; $i -le 30; $i++) {
   try {
-    $Response = Invoke-WebRequest -Uri "http://localhost:$GoosePort/" -UseBasicParsing -ErrorAction Stop
+    $Response = Invoke-WebRequest -Uri "http://127.0.0.1:$GoosePort/status" -UseBasicParsing -ErrorAction Stop
     $Ready = $true
     Write-Host "goose ACP server is ready" -ForegroundColor Green
     break

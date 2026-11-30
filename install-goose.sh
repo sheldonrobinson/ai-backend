@@ -736,7 +736,7 @@ fi
 echo "Waiting for goose ACP server to be ready on port ${GoosePort}..."
 GooseReady=false
 for i in $(seq 1 30); do
-  if curl -fsS "http://localhost:${GoosePort}/" >/dev/null 2>&1; then
+  if curl -fsS "http://127.0.0.1:${GoosePort}/status" >/dev/null 2>&1; then
     echo "goose ACP server is ready"
     GooseReady=true
     break
