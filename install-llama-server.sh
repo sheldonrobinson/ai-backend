@@ -56,7 +56,7 @@ done
 # ---------------------------------------------------------------------------
 if [ "${SystemDeployment}" = true ] || [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
   SYSTEM_DEPLOYMENT=true
-  WorkingDir="/var/local/llama"
+  WorkingDir="/var/lib/llama"
   if [ -z "${BinaryPath}" ]; then
     BinaryPath="/usr/local/bin/llama"
   fi
@@ -69,6 +69,25 @@ if [ "$(id -u)" -eq 0 ]; then
 else
   SUDO="sudo"
 fi
+
+# PID 1 can be denied access to configuration files outside standard config
+# locations when SELinux is enforcing, even when Unix permissions are correct.
+apply_env_selinux_context() {
+  if [ "${SYSTEM_DEPLOYMENT}" != true ] || ! command -v getenforce >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$(getenforce)" != "Enforcing" ]; then
+    return 0
+  fi
+
+  if command -v semanage >/dev/null 2>&1 && command -v restorecon >/dev/null 2>&1; then
+    ${SUDO} semanage fcontext -a -t etc_t "${EnvFile}" 2>/dev/null ||
+      ${SUDO} semanage fcontext -m -t etc_t "${EnvFile}"
+    ${SUDO} restorecon "${EnvFile}"
+  elif command -v chcon >/dev/null 2>&1; then
+    ${SUDO} chcon -t etc_t "${EnvFile}"
+  fi
+}
 
 echo "llama-server installation mode: $( [ "${SYSTEM_DEPLOYMENT}" = true ] && echo system || echo user )"
 
@@ -457,6 +476,7 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
     ${SUDO} chown "${ServiceUser}:${SharedGroup}" "${EnvFile}"
     ${SUDO} chmod 640 "${EnvFile}"
   fi
+  apply_env_selinux_context
 else
   if [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER:-}" ]; then
     echo "Creating system user ${ServiceUser} (running with privileges)"
