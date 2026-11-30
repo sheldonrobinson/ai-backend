@@ -498,7 +498,7 @@ try {
 } catch { }
 if (-not $VkValue) {
 $VkPayload = @{
-    "name" = "llama-server-vk"
+    "name" = "ai-users-vk"
     "is_active" = $true
     "allow_all_providers" = $true
 } | ConvertTo-Json -Depth 10

@@ -593,7 +593,7 @@ EOF
     echo "  Existing virtual key found; reusing it."
   fi
   if [ -z "${VK_VALUE}" ]; then
-  VkPayload='{"name": "llama-server-vk", "is_active": true, "allow_all_providers": true}'
+  VkPayload='{"name": "ai-users-vk", "is_active": true, "allow_all_providers": true}'
   VkResponse=$(curl -s -w "\n%{http_code}" -X POST "${BifrostApiUrl}/api/governance/virtual-keys" \
     -H "X-Bifrost-Setup-Token: ${SETUP_TOKEN}" \
     -H "Content-Type: application/json" \
