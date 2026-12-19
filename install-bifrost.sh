@@ -445,7 +445,7 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   ${SUDO} usermod -a -G "${SharedGroup}" "${ServiceUser}"
 
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${WorkingDir}" 2>/dev/null || true
-  ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
+  # Do not chown the log directory (e.g. /var/log); only the log file itself.
   ${SUDO} touch "${LogPath}" 2>/dev/null || true
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
   if [ -f "${EnvFile}" ]; then
@@ -461,7 +461,7 @@ else
     fi
 
     chown "${ServiceUser}:${ServiceGroup}" "${WorkingDir}" 2>/dev/null || true
-    chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
+    # Do not chown the log directory (e.g. /var/log); only the log file itself.
     touch "${LogPath}" 2>/dev/null || true
     chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
     if [ -f "${EnvFile}" ]; then
@@ -471,7 +471,7 @@ else
     echo "Running as user: $(whoami). Service will run as current user via systemd user service."
     echo "To run as a dedicated 'bifrost' user, re-run with --system or as root."
 
-    chown "$(whoami):$(id -gn)" "$(dirname "${LogPath}")" 2>/dev/null || true
+    # Do not chown the log directory (e.g. ~/.local/state); only the log file itself.
     touch "${LogPath}" 2>/dev/null || true
     chown "$(whoami):$(id -gn)" "${LogPath}" 2>/dev/null || true
   fi

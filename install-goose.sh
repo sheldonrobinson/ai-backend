@@ -708,7 +708,7 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
   if [ -n "${GooseHome}" ]; then
     ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${GooseHome}" 2>/dev/null || true
   fi
-  ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
+  # Do not chown the log directory (e.g. /var/log); only the log file itself.
   ${SUDO} touch "${LogPath}" 2>/dev/null || true
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
   if [ -f "${EnvFile}" ]; then
@@ -731,7 +731,6 @@ else
     if [ -n "${GooseHome}" ]; then
       chown "${ServiceUser}:${ServiceGroup}" "${GooseHome}" 2>/dev/null || true
     fi
-    chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
     touch "${LogPath}" 2>/dev/null || true
     chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
   else
@@ -739,7 +738,6 @@ else
     echo "To run as a dedicated 'goose' user, re-run with --system or as root."
     mkdir -p "${ConfigDir}"
     chown -R "$(whoami):$(id -gn)" "${ConfigDir}" 2>/dev/null || true
-    chown "$(whoami):$(id -gn)" "$(dirname "${LogPath}")" 2>/dev/null || true
     touch "${LogPath}" 2>/dev/null || true
     chown "$(whoami):$(id -gn)" "${LogPath}" 2>/dev/null || true
   fi

@@ -469,7 +469,7 @@ if [ "${SYSTEM_DEPLOYMENT}" = true ]; then
 
   ${SUDO} mkdir -p "${WorkingDir}"
   ${SUDO} chown -R "${ServiceUser}:${ServiceGroup}" "${WorkingDir}" 2>/dev/null || true
-  ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
+  # Do not chown the log directory (e.g. /var/log); only the log file itself.
   ${SUDO} touch "${LogPath}" 2>/dev/null || true
   ${SUDO} chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
   if [ -f "${EnvFile}" ]; then
@@ -486,7 +486,6 @@ else
 
     mkdir -p "${WorkingDir}"
     chown -R "${ServiceUser}:${ServiceGroup}" "${WorkingDir}" 2>/dev/null || true
-    chown "${ServiceUser}:${ServiceGroup}" "$(dirname "${LogPath}")" 2>/dev/null || true
     touch "${LogPath}" 2>/dev/null || true
     chown "${ServiceUser}:${ServiceGroup}" "${LogPath}" 2>/dev/null || true
     if [ -f "${EnvFile}" ]; then
@@ -497,7 +496,6 @@ else
     echo "To run as a dedicated 'llama' user, re-run with --system or as root."
     mkdir -p "${WorkingDir}"
     chown -R "$(whoami):$(id -gn)" "${WorkingDir}" 2>/dev/null || true
-    chown "$(whoami):$(id -gn)" "$(dirname "${LogPath}")" 2>/dev/null || true
     touch "${LogPath}" 2>/dev/null || true
     chown "$(whoami):$(id -gn)" "${LogPath}" 2>/dev/null || true
   fi
